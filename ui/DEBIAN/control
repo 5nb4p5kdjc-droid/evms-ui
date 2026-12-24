@@ -1,0 +1,10 @@
+Package: evms-ui
+Version: 2.3.2-1
+Architecture: all
+Section: x11
+Priority: optional
+Maintainer: EVMS <desktop@evms.invalid>
+Depends: python3 (>= 3.11), python3-cairo, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, xfce4-panel, xfce4-appfinder, x11-utils, gir1.2-wnck-3.0, xfconf, x11-xserver-utils, ca-certificates
+Description: EVMS desktop interface and preferences for an existing EVMS session
+ GTK desktop components and limited theme preferences for Debian 13.
+ Requires the separate EVMS desktop base and local artwork for use.

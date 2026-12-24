@@ -1,0 +1,83 @@
+name: EVMS signed Debian packages
+on:
+  push:
+    branches: [main]
+    paths: ['ui/**', 'repository.py', '.github/workflows/release.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '19 4 * * 2'
+permissions:
+  contents: read
+concurrency:
+  group: evms-production
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check Python, build package and verify package contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git log -1 --pretty=%ct -- ui)"
+          python3 repository.py "$RUNNER_TEMP/archive"
+          cd "$RUNNER_TEMP/archive"
+          dpkg-deb --info evms-ui_*.deb
+          dpkg-deb -x evms-ui_*.deb check
+          test -x check/usr/lib/evms-ui/evms-center
+          sha256sum --check <(awk '/^SHA256: /{print $2 "  " file} /^Filename: /{file=$2}' Packages)
+          gzip -dc Packages.gz | cmp - Packages
+  publish:
+    needs: check
+    permissions:
+      contents: write
+    if: github.ref == 'refs/heads/main' && !github.event.repository.fork && vars.EVMS_RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Build the reviewed package
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git log -1 --pretty=%ct -- ui)"
+          python3 repository.py "$RUNNER_TEMP/archive"
+      - name: Sign release metadata
+        shell: bash
+        env:
+          EVMS_SIGNING_KEY: ${{ secrets.EVMS_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'gpgconf --kill gpg-agent || true; rm -rf -- "$GNUPGHOME"' EXIT
+          printf '%s' "$EVMS_SIGNING_KEY" | gpg --batch --import
+          unset EVMS_SIGNING_KEY
+          cd "$RUNNER_TEMP/archive"
+          gpg --batch --digest-algo SHA256 --clearsign --output InRelease Release
+          gpg --batch --verify InRelease
+      - name: Publish signed index
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code origin refs/heads/apt > /dev/null; then
+            git fetch --depth=1 origin refs/heads/apt:refs/remotes/origin/apt
+            git switch -c apt --no-track refs/remotes/origin/apt
+          else
+            git switch --orphan apt
+          fi
+          pkg=( "$RUNNER_TEMP"/archive/*.deb )
+          if [[ -e "${pkg[0]##*/}" ]]; then
+            cmp "${pkg[0]}" "${pkg[0]##*/}" || { echo 'Increase the package version first.'; exit 1; }
+          fi
+          cp "$RUNNER_TEMP"/archive/* .
+          git add -- Packages Packages.gz Release InRelease evms-ui_*.deb
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name="EVMS Release" -c user.email="release@evms.invalid" commit -m "Update signed EVMS index"
+          git push origin HEAD:refs/heads/apt

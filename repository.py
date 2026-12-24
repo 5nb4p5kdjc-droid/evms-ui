@@ -1,0 +1,31 @@
+"""Build the flat, single-package APT index. Run in a fresh directory."""
+from pathlib import Path
+import datetime, email.utils, gzip, hashlib, subprocess, sys
+p=Path(sys.argv[1]).resolve()
+if p.exists(): raise SystemExit('Choose a new build folder')
+p.mkdir()
+ui=Path('ui')
+control=(ui/'DEBIAN/control').read_text()
+if not control.startswith('Package: evms-ui\n') or list((ui/'DEBIAN').iterdir())!=[ui/'DEBIAN/control']:
+    raise SystemExit('Expected evms-ui without maintainer scripts')
+allowed={'DEBIAN/control','usr/lib/evms-ui/evms-center','usr/lib/evms-ui/glass.py','usr/lib/evms-ui/surface.py','usr/lib/evms-ui/channel.py'}
+if any(f.is_symlink() for f in ui.rglob('*')) or {str(f.relative_to(ui)) for f in ui.rglob('*') if f.is_file()}!=allowed:
+    raise SystemExit('Unexpected package contents')
+for f in sorted((ui/'usr/lib/evms-ui').iterdir()):
+    compile(f.read_bytes(),str(f),'exec')
+    f.chmod(0o755 if f.name=='evms-center' else 0o644)
+subprocess.run(['dpkg-deb','--root-owner-group','-Zxz','--build','ui',str(p)],check=True)
+deb,=p.glob('*.deb')
+assert subprocess.check_output(['dpkg-deb','-f',str(deb),'Package']).strip()==b'evms-ui'
+idx=subprocess.check_output(['dpkg-scanpackages','--multiversion','.'],cwd=p)
+(p/'Packages').write_bytes(idx)
+(p/'Packages.gz').write_bytes(gzip.compress(idx,mtime=0))
+now=datetime.datetime.now(datetime.timezone.utc)
+header=['Origin: EVMS','Label: EVMS','Suite: stable','Codename: evms','Architectures: amd64 all',
+        'Date: '+email.utils.format_datetime(now,usegmt=True),
+        'Valid-Until: '+email.utils.format_datetime(now+datetime.timedelta(days=45),usegmt=True),
+        'SHA256:']
+for name in ['Packages','Packages.gz']:
+    data=(p/name).read_bytes()
+    header.append(f' {hashlib.sha256(data).hexdigest()} {len(data)} {name}')
+(p/'Release').write_text('\n'.join(header)+'\n')
