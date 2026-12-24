@@ -1,22 +1,18 @@
 # EVMS UI
 
-Die Oberfläche setzt die separat installierte Basis EVMS Desktop 2.3 und Debian 13 mit Xfce voraus.
-Dieses Projekt enthält nur die Oberfläche und die Paketverwaltung. Bilder und Benutzerprofile bleiben lokal.
+Die Oberfläche für EVMS Desktop auf Debian 13 mit Xfce. Persönliche Einstellungen, Notizen und Bilder gehören nicht in dieses öffentliche Projekt.
 
-## Automatische Prüfung
+## So kommen Änderungen an
 
-Bei Änderungen an der Oberfläche prüft GitHub Actions die Python-Syntax, baut das Debian-Paket und vergleicht den Paketindex mit seinem Inhalt. Diese Prüfung braucht keinen Signaturschlüssel. Sie installiert nichts auf dem Zielrechner.
+EVMS Desktop ab 2.3.3 enthält den Updater und die lokale Basis. Die Installation erfolgt einmalig in der EVMS-Zentrale unter **Updates → Neues EVMS-Paket auswählen**. Nach der nächsten Anmeldung prüft EVMS neue Oberflächen im Benutzerkonto. Der Stand ist unter **Updates** sichtbar. Dort lassen sich Programmupdates und Designänderungen unabhängig pausieren.
 
-## Freigaben
+Das System lädt vier signierte Programmdateien. Sie laufen mit den Rechten des angemeldeten Benutzers und haben damit Zugriff auf dessen Dateien. Nur Vertrauenspersonen dürfen Änderungen an main oder den Workflows vornehmen. Das GitHub-Konto mit Zwei-Faktor-Anmeldung schützen. Firmware, Systemstart, Debian-Pakete und der Updater selbst werden über diesen Weg nicht verändert.
 
-Änderungen an der Oberfläche gehören in ui/usr/lib/evms-ui. Im selben geprüften Commit die Version in ui/DEBIAN/control erhöhen.
-Die Veröffentlichung ist anfangs ausgeschaltet. Sie setzt einen eigenen Signaturschlüssel im GitHub-Actions-Secret `EVMS_SIGNING_KEY` und die Repository-Variable `EVMS_RELEASE_ENABLED` mit dem Wert `true` voraus. Den privaten Schlüssel niemals in das Projekt oder einen Chat kopieren. Vor der ersten Aktivierung muss der öffentliche Schlüssel am Zielrechner geprüft und ausschließlich dieser Paketquelle zugeordnet werden.
-Nach der Aktivierung den Workflow für main einmal manuell starten. Danach veröffentlicht er bei Änderungen an den Paketdateien auf main die Version im Zweig apt. Nur vertrauenswürdige Personen dürfen main oder die Workflows ändern.
-Wer diesen Code und den Signiervorgang kontrolliert, kann Software mit Systemrechten auf verbundenen Rechnern installieren. Das GitHub-Konto mit Zwei-Faktor-Anmeldung schützen.
-Keine fremden Pull Requests ungeprüft übernehmen. Keine persönlichen Daten, privaten Bilder oder Schlüssel einchecken.
-Der Workflow signiert die Release-Metadaten wöchentlich neu. Sie sind 45 Tage gültig. Bei deaktivierten Zeitplänen vor der nächsten Veröffentlichung den Workflow auf main starten.
+## Freigabe
 
-## Lokaler Test
+1. Geprüfte Änderungen an den vier Dateien unter `ui/usr/lib/evms-ui` zusammen mit einer höheren Version in `ui/DEBIAN/control` auf main übernehmen.
+2. GitHub Actions prüft den Paketbau und signiert die Nutzdaten mit Sigstore über die Identität des Workflows auf main. Ein Negativtest verändert das signierte Dokument und muss fehlschlagen.
+3. Der Zweig `updates` enthält die aktuelle Version samt Signaturnachweis in einer Datei. Die Signatur wird im öffentlichen Transparenzprotokoll registriert. Der Zeitplan erneuert den Nachweis wöchentlich. Bei längerem Stillstand den Workflow erneut starten.
+4. Zum Zurücknehmen einer Veröffentlichung die letzte funktionierende Oberfläche mit einer höheren Version freigeben. Der Empfänger verwirft veraltete, falsch signierte oder unbekannte Inhalte.
 
-Im Stammverzeichnis mit installiertem dpkg-dev und Python 3 den Befehl python3 repository.py /tmp/evms-apt-test ausführen.
-Das Zielverzeichnis darf noch nicht existieren. Nur eine signierte Ausgabe darf an die Paketverwaltung gehen.
+Zur lokalen Paketprüfung im Projektverzeichnis mit Python 3 und dpkg-dev `python3 repository.py /tmp/evms-apt-test` ausführen. Der Zielordner muss neu sein. Die lokalen Testergebnisse sind unsigniert und werden nicht verteilt.

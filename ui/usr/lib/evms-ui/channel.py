@@ -21,7 +21,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def get(path,limit):
     url=BASE+path
-    req=urllib.request.Request(url,headers={'Cache-Control':'no-cache','User-Agent':'EVMS-Desktop/2.3.2'})
+    req=urllib.request.Request(url,headers={'Cache-Control':'no-cache','User-Agent':'EVMS-Desktop/2.3.3'})
     with urllib.request.build_opener(NoRedirect()).open(req,timeout=12) as result:
         if result.geturl()!=url or result.status!=200: raise ValueError('Abruf fehlgeschlagen')
         data=result.read(limit+1)

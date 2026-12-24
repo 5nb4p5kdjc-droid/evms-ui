@@ -1,4 +1,4 @@
-name: EVMS signed Debian packages
+name: EVMS UI · Debian 13
 on:
   push:
     branches: [main]
@@ -12,14 +12,18 @@ concurrency:
   group: evms-production
   cancel-in-progress: false
 jobs:
-  check:
+  release:
+    if: github.ref == 'refs/heads/main' && github.repository_id == '1510708887' && !github.event.repository.fork
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          persist-credentials: false
-      - name: Check Python, build package and verify package contents
+          fetch-depth: 0
+      - name: Check sources and build EVMS
         shell: bash
         run: |
           set -euo pipefail
@@ -31,53 +35,50 @@ jobs:
           test -x check/usr/lib/evms-ui/evms-center
           sha256sum --check <(awk '/^SHA256: /{print $2 "  " file} /^Filename: /{file=$2}' Packages)
           gzip -dc Packages.gz | cmp - Packages
-  publish:
-    needs: check
-    permissions:
-      contents: write
-    if: github.ref == 'refs/heads/main' && !github.event.repository.fork && vars.EVMS_RELEASE_ENABLED == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-      - name: Build the reviewed package
+      - name: Sign, verify and reject modified UI on Debian 13
         shell: bash
         run: |
           set -euo pipefail
-          export SOURCE_DATE_EPOCH="$(git log -1 --pretty=%ct -- ui)"
-          python3 repository.py "$RUNNER_TEMP/archive"
-      - name: Sign release metadata
+          docker run --rm -i -v "$RUNNER_TEMP/archive:/release" -w /release \
+            -e ACTIONS_ID_TOKEN_REQUEST_URL -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+            -e GITHUB_ACTIONS -e CI debian:13-slim bash -se <<'SCRIPT'
+          set -euo pipefail
+          apt-get -qq update
+          apt-get -qq install --no-install-recommends -y cosign ca-certificates
+          cosign version
+          cosign sign-blob --yes --bundle bundle.json payload.json
+          verify() {
+            cosign verify-blob --bundle bundle.json \
+              --certificate-identity 'https://github.com/5nb4p5kdjc-droid/evms-ui/.github/workflows/release.yml@refs/heads/main' \
+              --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' "$1"
+          }
+          verify payload.json
+          cp payload.json changed.json
+          echo invalid >> changed.json
+          if verify changed.json; then echo 'Accepted changed bytes'; exit 1; fi
+          SCRIPT
+      - name: Publish one atomic update
         shell: bash
-        env:
-          EVMS_SIGNING_KEY: ${{ secrets.EVMS_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          export GNUPGHOME="$(mktemp -d)"
-          trap 'gpgconf --kill gpg-agent || true; rm -rf -- "$GNUPGHOME"' EXIT
-          printf '%s' "$EVMS_SIGNING_KEY" | gpg --batch --import
-          unset EVMS_SIGNING_KEY
-          cd "$RUNNER_TEMP/archive"
-          gpg --batch --digest-algo SHA256 --clearsign --output InRelease Release
-          gpg --batch --verify InRelease
-      - name: Publish signed index
-        shell: bash
-        run: |
-          set -euo pipefail
-          if git ls-remote --exit-code origin refs/heads/apt > /dev/null; then
-            git fetch --depth=1 origin refs/heads/apt:refs/remotes/origin/apt
-            git switch -c apt --no-track refs/remotes/origin/apt
+          if git ls-remote --exit-code origin refs/heads/updates > /dev/null; then
+            git fetch origin refs/heads/updates:refs/remotes/origin/updates
+            git switch -c updates --no-track refs/remotes/origin/updates
           else
-            git switch --orphan apt
+            git switch --orphan updates
           fi
-          pkg=( "$RUNNER_TEMP"/archive/*.deb )
-          if [[ -e "${pkg[0]##*/}" ]]; then
-            cmp "${pkg[0]}" "${pkg[0]##*/}" || { echo 'Increase the package version first.'; exit 1; }
-          fi
-          cp "$RUNNER_TEMP"/archive/* .
-          git add -- Packages Packages.gz Release InRelease evms-ui_*.deb
-          if git diff --cached --quiet; then exit 0; fi
-          git -c user.name="EVMS Release" -c user.email="release@evms.invalid" commit -m "Update signed EVMS index"
-          git push origin HEAD:refs/heads/apt
+          python3 - "$RUNNER_TEMP/archive" <<'PY'
+          import json, sys, pathlib
+          root = pathlib.Path(sys.argv[1])
+          data = {k: (root / (k+'.json')).read_text() for k in ('payload','bundle')}
+          path = pathlib.Path('update.json')
+          if path.exists():
+              old = json.loads(json.loads(path.read_text())['payload'])
+              new = json.loads(data['payload'])
+              if new['version'] == old['version'] and new['files'] != old['files']:
+                  raise SystemExit('Increase the UI version first')
+          path.write_text(json.dumps(data, ensure_ascii=False))
+          PY
+          git add -- update.json
+          git -c user.name="EVMS Release" -c user.email="release@evms.invalid" commit -m "EVMS UI from $GITHUB_SHA"
+          git push origin HEAD:refs/heads/updates

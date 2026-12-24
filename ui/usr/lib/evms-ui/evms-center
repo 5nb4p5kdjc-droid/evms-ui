@@ -320,7 +320,12 @@ def installed_version(package):
         return None
 
 def package_version():
-    base=installed_version("evms-desktop") or "2.3.2-1"
+    if active() and Path("/usr/lib/evms-desktop/updates.py").is_file():
+        try:
+            v=sp.check_output(["/usr/bin/python3","-I","/usr/lib/evms-desktop/updates.py","version"],text=True,timeout=4).strip()
+            if v:return v
+        except (OSError,sp.SubprocessError):pass
+    base=installed_version("evms-desktop") or "2.3.3-1"
     ui=installed_version("evms-ui")
     if ui and sp.call(["dpkg","--compare-versions",ui,"gt",base])==0:return ui
     return base
@@ -344,7 +349,7 @@ def widgets():
     except BlockingIOError:return
     marker=surface.signalpath() if "--refresh" not in sys.argv else None
     start=time.monotonic() + (1.7 if marker else -18 if "--refresh" in sys.argv else 0)
-    version=package_version()
+    version=os.environ.get("EVMS_UI_RUNNING") or package_version()
     def refresh_ui():
         newer=package_version()
         if version and newer and version!=newer:
@@ -496,11 +501,19 @@ class Center(Gtk.Window):
         for title,url in [("Apple Music","https://music.apple.com/"),("iCloud Drive","https://www.icloud.com/iclouddrive/"),("iCloud Kalender","https://www.icloud.com/calendar/"),("Microsoft 365","https://www.microsoft365.com/")]:
             self.action(title,lambda url=url:self.launch("xdg-open",url))
         self.page("Updates")
-        self.note("EVMS  ·  "+(package_version() or "2.3.2-1")+"  ·  Debian 13")
-        try:
-            enabled=sp.run(["systemctl","is-active","--quiet","evms-ui-update.timer"],timeout=3).returncode==0
-        except (OSError,sp.SubprocessError): enabled=False
-        self.note("Signierte EVMS-Programmupdates  ·  "+("Timer aktiv" if enabled else "Timer inaktiv"))
+        self.note("EVMS  ·  "+(package_version() or "2.3.3-1")+"  ·  Debian 13")
+        if Path("/usr/lib/evms-desktop/updates.py").exists() and active():
+            self.program=Gtk.Label(xalign=0)
+            self.program.set_line_wrap(True)
+            self.program.set_max_width_chars(52)
+            self.box.add(self.program)
+            self.program_toggle=Gtk.Button()
+            self.program_toggle.connect("clicked",self.toggle_program)
+            self.box.add(self.program_toggle)
+            self.action("Programmupdates jetzt prüfen",lambda:self.launch("/usr/bin/python3","-I","/usr/lib/evms-desktop/updates.py","check"))
+            self.action("Lokale Basis verwenden",self.restore_base)
+        else:
+            self.note("Für signierte Programmupdates benötigst du die Sitzung EVMS Desktop ab 2.3.3.")
         if active():
             self.online=Gtk.Label(xalign=0)
             self.online.set_max_width_chars(52)
@@ -518,7 +531,25 @@ class Center(Gtk.Window):
         self.note("EVMS prüft bei aktiver Sitzung jede Minute auf freigegebene Änderungen. Persönliche Dateien und Notizen bleiben auf dem Mac.")
         self.show_all()
 
+    def toggle_program(self,*args):
+        path=PROFILE/".program-pause"
+        if path.exists():
+            path.unlink()
+            self.launch("/usr/bin/python3","-I","/usr/lib/evms-desktop/updates.py","check")
+        else: store(path,"1")
+        self.update_info()
+
+    def restore_base(self):
+        if self.dialog("Automatische Programmupdates pausieren und die mitgelieferte Oberfläche verwenden? Deine Einstellungen bleiben erhalten.",True):
+            self.launch("/usr/bin/python3","-I","/usr/lib/evms-desktop/updates.py","reset")
+
     def update_info(self):
+        if hasattr(self,"program"):
+            paused=(PROFILE/".program-pause").exists()
+            info=PROFILE/"program-status.txt"
+            line=info.read_text() if info.exists() else "Erste Prüfung steht aus"
+            self.program.set_text("GitHub · "+("Pausiert · " if paused else "")+line)
+            self.program_toggle.set_label("Programmupdates aktivieren" if paused else "Programmupdates pausieren")
         off=channel.PAUSED.exists() or not channel.ENABLED.exists()
         self.toggle.set_label("Fernabruf aktivieren" if off else "Fernabruf pausieren")
         status=channel.STATUS.read_text() if channel.STATUS.exists() else "Erster Abgleich steht aus."

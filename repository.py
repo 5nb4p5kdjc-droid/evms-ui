@@ -29,3 +29,12 @@ for name in ['Packages','Packages.gz']:
     data=(p/name).read_bytes()
     header.append(f' {hashlib.sha256(data).hexdigest()} {len(data)} {name}')
 (p/'Release').write_text('\n'.join(header)+'\n')
+
+# Sign a single UI payload. The desktop never installs a package as root.
+import json, time, re
+version=re.search(r'^Version: (.+)$',control,re.M)[1]
+if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+-[0-9]+',version):
+    raise ValueError('Unexpected version format')
+files={f.name:f.read_text(encoding='utf-8') for f in (ui/'usr/lib/evms-ui').iterdir()}
+data=dict(schema=1,product='evms-ui',version=version,issued=int(time.time()),files=files)
+(p/'payload.json').write_text(json.dumps(data,ensure_ascii=False,sort_keys=True),encoding='utf-8')
