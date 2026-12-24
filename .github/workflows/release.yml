@@ -2,7 +2,7 @@ name: EVMS UI · Debian 13
 on:
   push:
     branches: [main]
-    paths: ['ui/**', 'repository.py', '.github/workflows/release.yml']
+    paths: ['ui/**', 'client/**', 'repository.py', '.github/workflows/release.yml']
   workflow_dispatch:
   schedule:
     - cron: '19 4 * * 2'
@@ -39,14 +39,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker run --rm -i -v "$RUNNER_TEMP/archive:/release" -w /release \
+          docker run --rm -i -v "$PWD/client:/client:ro" -v "$RUNNER_TEMP/archive:/release" -w /release \
             -e ACTIONS_ID_TOKEN_REQUEST_URL -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
             -e GITHUB_ACTIONS -e CI debian:13-slim bash -se <<'SCRIPT'
           set -euo pipefail
           apt-get -qq update
-          apt-get -qq install --no-install-recommends -y cosign ca-certificates
+          apt-get -qq install --no-install-recommends -y cosign ca-certificates python3-minimal python3
           cosign version
           cosign sign-blob --yes --bundle bundle.json payload.json
+          chmod 644 bundle.json
+          python3 -IB /client/check.py
           verify() {
             cosign verify-blob --bundle bundle.json \
               --certificate-identity 'https://github.com/5nb4p5kdjc-droid/evms-ui/.github/workflows/release.yml@refs/heads/main' \
@@ -61,6 +63,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cp -r client "$RUNNER_TEMP/evms-check"
           if git ls-remote --exit-code origin refs/heads/updates > /dev/null; then
             git fetch origin refs/heads/updates:refs/remotes/origin/updates
             git switch -c updates --no-track refs/remotes/origin/updates
@@ -82,3 +85,17 @@ jobs:
           git add -- update.json
           git -c user.name="EVMS Release" -c user.email="release@evms.invalid" commit -m "EVMS UI from $GITHUB_SHA"
           git push origin HEAD:refs/heads/updates
+      - name: Confirm public download with the desktop updater
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -i -v "$RUNNER_TEMP/evms-check:/client:ro" debian:13-slim bash -se <<'SCRIPT'
+          set -euo pipefail
+          apt-get -qq update
+          apt-get -qq install --no-install-recommends -y cosign ca-certificates python3
+          for i in 1 2 3; do
+            if python3 -IB /client/check.py live; then exit 0; fi
+            sleep 10
+          done
+          exit 1
+          SCRIPT
