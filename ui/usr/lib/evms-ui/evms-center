@@ -501,7 +501,8 @@ class Center(Gtk.Window):
         for title,url in [("Apple Music","https://music.apple.com/"),("iCloud Drive","https://www.icloud.com/iclouddrive/"),("iCloud Kalender","https://www.icloud.com/calendar/"),("Microsoft 365","https://www.microsoft365.com/")]:
             self.action(title,lambda url=url:self.launch("xdg-open",url))
         self.page("Updates")
-        self.note("EVMS  ·  "+(package_version() or "2.3.3-1")+"  ·  Debian 13")
+        self.note("EVMS  ·  "+(package_version() or "2.3.4-1")+"  ·  Debian 13")
+        self.note("Programmupdates · alle 15 Minuten über GitHub")
         if Path("/usr/lib/evms-desktop/updates.py").exists() and active():
             self.program=Gtk.Label(xalign=0)
             self.program.set_line_wrap(True)
@@ -515,6 +516,7 @@ class Center(Gtk.Window):
         else:
             self.note("Für signierte Programmupdates benötigst du die Sitzung EVMS Desktop ab 2.3.3.")
         if active():
+            self.note("Design und Anordnung · jede Minute")
             self.online=Gtk.Label(xalign=0)
             self.online.set_max_width_chars(52)
             self.online.set_line_wrap(True)
@@ -526,9 +528,10 @@ class Center(Gtk.Window):
             GLib.timeout_add_seconds(2,self.update_info)
             self.action("Änderungen jetzt abrufen",lambda:store(channel.TRIGGER,"1"))
             self.action("Abruf pausieren und Xfce-Leiste nutzen",self.resetdock)
+        self.note("System und lokale Installation")
         self.action("Debian-Updates anzeigen",lambda:self.launch("gpk-update-viewer"))
         self.action("Neues EVMS-Paket auswählen",self.update_package)
-        self.note("EVMS prüft bei aktiver Sitzung jede Minute auf freigegebene Änderungen. Persönliche Dateien und Notizen bleiben auf dem Mac.")
+        self.note("Bei einem Verbindungsfehler bleibt die letzte Version aktiv. Deine Notizen und Bilder bleiben lokal.")
         self.show_all()
 
     def toggle_program(self,*args):
@@ -572,7 +575,10 @@ class Center(Gtk.Window):
     def page(self,title):
         self.box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=9)
         self.box.set_border_width(16)
-        self.tabs.append_page(self.box,Gtk.Label(label=title))
+        scroll=Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
+        scroll.add(self.box)
+        self.tabs.append_page(scroll,Gtk.Label(label=title))
 
     def note(self,text):
         msg=Gtk.Label(label=text,xalign=0)

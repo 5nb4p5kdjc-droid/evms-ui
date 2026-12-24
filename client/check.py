@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory() as tmp:
     client.CACHE.mkdir(parents=True)
     client.PROFILE.mkdir(parents=True)
     if len(sys.argv)>1 and sys.argv[1]=='live':
-        client.BASE='2.3.2-1'
+        client.BASE='2.3.3-1'
         client.check()
         print(client.STATUS.read_text())
         assert 'Signatur geprüft' in client.STATUS.read_text() and client.resolve()[0]!=client.BASE
@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as tmp:
         except subprocess.CalledProcessError:
             print('Modified release rejected')
         else: raise AssertionError('Modified release was accepted')
-        client.BASE='2.3.2-1'
+        client.BASE='2.3.3-1'
         client.install(data)
         version,where=client.resolve()
         assert version==data['version'] and where!=client.APP
