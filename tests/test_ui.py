@@ -214,7 +214,7 @@ with tempfile.TemporaryDirectory() as h:
         assert len(items)==2 and targets['4']==tabs[:3]
         dock.press_at=(0,0);dock.held=None;dock.hit.return_value=0
         dock.items=items;dock.ids=['4'];dock.targets=targets
-        dock.opening_until=0
+        dock.opening_until={}
         dock.picker=None
         dock.screen.get_windows.return_value=tabs
         event.x=25
@@ -315,3 +315,68 @@ with tempfile.TemporaryDirectory() as h:
         assert 'Name=Schreiben' in doc.read_text() and os.access(doc,os.X_OK)
         assert custom.read_text()=='custom'
     print('PASS: German launcher names, existing shortcut update and two Xfce icon switches')
+    # Native window decorations and GTK headerbar styling use distinct paths.
+    Gtk.CssProvider().load_from_data(surface.FRAME_CSS.encode())
+    with patch.object(surface.GLib,'get_user_data_dir',return_value=str(Path(h)/'theme-test')),patch.object(surface.sp,'run') as config:
+        css=p/'gtk-3.0/gtk.css'
+        css.parent.mkdir(exist_ok=True)
+        css.write_text('/* private */')
+        surface.install_frames();surface.install_frames()
+        assert css.read_text().startswith('/* private */') and css.read_text().count(surface.FRAME_CSS)==1
+        args=[c.args[0] for c in config.call_args_list]
+        assert any('/general/button_layout' in cmd and cmd[-1]=='O|HMC' for cmd in args)
+        assert any('/general/double_click_action' in cmd and cmd[-1]=='maximize' for cmd in args)
+        folder=Path(h)/'theme-test/themes'/surface.FRAME_NAME/'xfwm4'
+        for part in ('hide','maximize','maximize-toggled','close'):
+            for state in ('active','inactive','prelight','pressed'):
+                file=folder/(part+'-'+state+'.xpm')
+                assert file.is_file()
+                assert file.read_text().splitlines()[2]=='"48 42 4 1",'
+        assert '#e81123' in (folder/'close-prelight.xpm').read_text()
+    tile=surface.Tile('clock',api['paint'])
+    with patch.object(tile.win,'queue_draw') as paint,patch.object(surface.time,'strftime',return_value='02:57'):
+        for i in range(60):tile.update(dict(clock=True),{},[(0,0,1920,1080)],(1,1),'')
+        assert paint.call_count==1
+        tile.update(dict(clock=True),dict(dialOpacity=77),[(0,0,1920,1080)],(1,1),'')
+        assert paint.call_count==2
+    tile.win.destroy()
+    assert api['notch_delay'](quiet,30,0)>=70
+    quiet.hover=True
+    assert api['notch_delay'](quiet,30,0)==16
+    print('PASS: frame assets, GTK CSS, layout, idle redraw suppression and hover response')
+    chrome=Mock()
+    chrome.get_executable.return_value='/usr/bin/google-chrome-stable'
+    chrome.get_commandline.return_value='/usr/bin/google-chrome-stable %U'
+    other=Mock()
+    other.get_executable.return_value='flatpak'
+    other.get_commandline.return_value='flatpak run com.google.Chrome %U'
+    cp='app:google-chrome.desktop'
+    pins[cp]=('Chrome',None,chrome)
+    pins['alt']=('Web',None,other)
+    assert surface.unique_pins(['4',cp,'alt'],pins)==['4',cp]
+    browsers=[]
+    for cls in ('google-chrome','Google Chrome','com.google.Chrome','Chromium','firefox-esr'):
+        win=Mock()
+        win.get_class_group_name.return_value=cls
+        win.is_skip_tasklist.return_value=False
+        win.get_pid.return_value=0
+        browsers.append(win)
+    items,targets=surface.dock_groups([cp,'4'],pins,browsers,5)
+    assert len(items)==3 and targets[cp]==browsers[:3] and targets['4']==browsers[4:]
+    dock.items=items;dock.ids=[cp,'4'];dock.targets=targets
+    dock.screen.get_windows.return_value=browsers
+    dock.press_at=(0,0)
+    with patch.object(surface.GLib,'idle_add') as idle:
+        surface.Dock.release(dock,None,event)
+        idle.assert_called_once_with(dock.choose_windows,browsers[:3])
+    dock.screen.get_windows.return_value=browsers[:1]
+    dock.press_at=(0,0);dock.activate.reset_mock()
+    surface.Dock.release(dock,None,event)
+    dock.activate.assert_called_once_with(browsers[0],select=True)
+    chrome.launch.assert_not_called()
+    dock.screen.get_windows.return_value=[]
+    for _ in range(2):
+        dock.press_at=(0,0)
+        surface.Dock.release(dock,None,event)
+    chrome.launch.assert_called_once()
+    print('PASS: Chrome reuse, launch debounce and distinct Chrome/Firefox/Chromium groups')

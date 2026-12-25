@@ -253,6 +253,16 @@ class Helper:
         return '%02d:%02d'%divmod(seconds,60)
     def check(self):
         now=surface.datetime.datetime.now()
+        key=(now.replace(second=0,microsecond=0),surface.file_stamp(surface.EVENTS),
+             surface.file_stamp(surface.NOTE),surface.file_stamp(self.file))
+        if getattr(self,'last_check',None)!=key:
+            self.update_hints(now)
+            self.last_check=key
+        if self.end is not None and time.monotonic()>=self.end:
+            self.end=None
+            Gdk.beep()
+            if surface.shutil.which('notify-send'):sp.Popen(['notify-send','EVMS','Dein Timer ist abgelaufen.'])
+    def update_hints(self,now):
         self.agenda=[]
         self.old=None
         try:
@@ -267,10 +277,6 @@ class Helper:
                     if saved['stamp']==stamp and saved['until']>time.time():self.old=None
         except (OSError,ValueError,TypeError,KeyError):pass
         self.notice=bool(self.old or self.agenda)
-        if self.end is not None and time.monotonic()>=self.end:
-            self.end=None
-            Gdk.beep()
-            if surface.shutil.which('notify-send'):sp.Popen(['notify-send','EVMS','Dein Timer ist abgelaufen.'])
     def decide(self,stamp,days):
         if surface.NOTE.stat().st_mtime_ns!=stamp:return
         if days:surface.glass.write(self.file,json.dumps(dict(stamp=stamp,until=time.time()+days*86400)))
@@ -503,6 +509,12 @@ def newer_package(path):
     if not old or sp.call(["dpkg","--compare-versions",version,"gt",old])!=0:
         raise ValueError("Dieses Paket ist nicht neuer als die installierte Version.")
     return package,old,version
+def notch_delay(island,t,hello):
+    if t<hello+.65 or island.open.x!=float(island.hover) or island.open.v or island.sleep.v:return 16
+    if island.sleep.x==1:return 190
+    if 2.06<t%4.45<2.63:return 32
+    return 70 if island.hover else 100
+
 def widgets():
     screen=Gdk.Screen.get_default()
     display=Gdk.Display.get_default()
@@ -513,8 +525,18 @@ def widgets():
     marker=surface.signalpath() if "--refresh" not in sys.argv else None
     start=time.monotonic() + (1.7 if marker else -18 if "--refresh" in sys.argv else 0)
     version=os.environ.get("EVMS_UI_RUNNING") or package_version()
+    import threading
+    def configure_frames():
+        try:surface.install_frames()
+        except (OSError,ValueError,sp.SubprocessError,GLib.Error) as err:
+            print('EVMS-Fenster:',err,file=sys.stderr)
+    threading.Thread(target=configure_frames,daemon=True).start()
     def refresh_ui():
-        newer=package_version()
+        def probe():
+            GLib.idle_add(activate_update,package_version())
+        threading.Thread(target=probe,daemon=True).start()
+        return True
+    def activate_update(newer):
         if version and newer and version!=newer and surface.Snip.current is None:
             import fcntl
             try:
@@ -523,7 +545,7 @@ def widgets():
                     os.execv("/usr/bin/evms-center",["evms-center","--widgets","--refresh"])
             except OSError:
                 pass
-        return True
+        return False
     GLib.timeout_add_seconds(90,refresh_ui)
     GLib.timeout_add_seconds(15,lambda: (surface.software_schedule(),False)[1])
     GLib.timeout_add_seconds(900,surface.software_schedule)
@@ -532,14 +554,35 @@ def widgets():
     try:snip_service=surface.snip_listener()
     except GLib.Error:snip_service=None
     idle=0
+    idle_busy=False
+    def sample_idle():
+        nonlocal idle_busy
+        if idle_busy:return True
+        idle_busy=True
+        def ready(value):
+            nonlocal idle,idle_busy
+            idle=value
+            idle_busy=False
+            return False
+        def probe():
+            try:value=int(sp.check_output(['xprintidle'],timeout=.5))/1000
+            except (OSError,sp.SubprocessError,ValueError):value=0
+            GLib.idle_add(ready,value)
+        threading.Thread(target=probe,daemon=True).start()
+        return True
+    GLib.timeout_add_seconds(4,sample_idle)
+    monitors=surface.rects()
     desk=surface.Desktop(paint)
     notch=surface.newwin(True,overlay=True)
     notch.set_title('EVMS Notch')
     def draw(w,c):
         W,H=w.get_allocated_width(),w.get_allocated_height()
-        image=cairo.ImageSurface(cairo.FORMAT_ARGB32,W,H)
-        island.render(cairo.Context(image),W,H,data)
-        surface.draw_shaped(w,c,image,interactive=True)
+        image=getattr(w,'island_buffer',None)
+        if image is None or image.get_width()!=W or image.get_height()!=H:
+            image=w.island_buffer=cairo.ImageSurface(cairo.FORMAT_ARGB32,W,H)
+        ctx=cairo.Context(image)
+        island.render(ctx,W,H,data)
+        surface.draw_shaped(w,c,image,interactive=True,outline_key=(W,H,island.width,island.height))
         return True
     notch.connect("draw",draw)
     # Raise at normal app activation/fullscreen transitions, not in a permanent
@@ -565,14 +608,22 @@ def widgets():
         if marker: surface.glass.write(marker,"ready")
         return False
     if marker:GLib.timeout_add(1450,reveal)
+    next_frame=0
+    def wake():
+        nonlocal next_frame
+        if next_frame:GLib.source_remove(next_frame)
+        next_frame=GLib.idle_add(tick)
     def point(w,e):
+        if not island.hover:wake()
         previous=island.hot
         k=island.point(e.x,e.y,w.get_allocated_width())
         if previous!=k:
+            wake()
             w.set_tooltip_text(None if k is None else TOOLS[k])
         return True
     def leave(w,e):
         island.leave()
+        wake()
         w.set_tooltip_text(None)
         return True
     notch.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK | Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
@@ -594,32 +645,33 @@ def widgets():
             msg.destroy()
         return True
     notch.connect("button-press-event",click)
+    config_stamp=None
     def refresh():
-        nonlocal idle,data,layout
-        layout=surface.load()
-        data={**current(),**channel.extra()}
-
-        if type(layout.get("seconds")) is bool:data["seconds"]=layout["seconds"]
-        if layout.get("sleep") in (60,120,300,600,0):data["sleepAfter"]=layout["sleep"]
+        nonlocal data,layout,monitors,config_stamp
         try:
-            idle=int(sp.check_output(["xprintidle"],timeout=.5))/1000 
-        except (OSError,sp.SubprocessError,ValueError): idle=0
-        try:
-            rs=surface.rects()
+            stamp=tuple(surface.file_stamp(f) for f in (surface.LAYOUT,CONF,channel.OPTIONS))
+            if stamp!=config_stamp:
+                layout=surface.load()
+                data={**current(),**channel.extra()}
+                if type(layout.get("seconds")) is bool:data["seconds"]=layout["seconds"]
+                if layout.get("sleep") in (60,120,300,600,0):data["sleepAfter"]=layout["sleep"]
+                config_stamp=stamp
+            monitors=surface.rects()
             island.helper.check()
-            if rs:desk.update(data,layout,rs)
+            if monitors:desk.update(data,layout,monitors)
         except Exception:
             import traceback
             traceback.print_exc()
         return True
     def tick():
+        nonlocal next_frame
+        next_frame=0
         t=max(0,time.monotonic()-start)
-        count=data.get("greetingSeconds",5)
-        rs=surface.rects()
-        if not rs:
-            GLib.timeout_add(400,tick)
+        count=data.get("greetingSeconds",5) if data.get('troll',True) else 0
+        if not monitors:
+            next_frame=GLib.timeout_add(400,tick)
             return False
-        a,b,W,H=surface.primary(rs,layout.get("side"))
+        a,b,W,H=surface.primary(monitors,layout.get("side"))
         previous=island.hot
         island.advance(t,data,idle)
         if previous!=island.hot:
@@ -628,8 +680,7 @@ def widgets():
         host=366
         surface.put(notch,a+(W-host)//2,b,host,66)
         notch.queue_draw()
-        changing=island.hover or island.open.x>0 or t<count+2.6
-        GLib.timeout_add((16 if changing else 40) if notch.get_visible() else 700,tick)
+        next_frame=GLib.timeout_add(notch_delay(island,t,count) if notch.get_visible() else 700,tick)
         return False
     if not surface.LAYOUT.exists():surface.commit(sleep=120,dock=True,calendar=True,storage=True,note=True)
     # All four launchers are available immediately after signing into EVMS; never replace user files.
@@ -867,8 +918,15 @@ class Center(Gtk.Window):
         self.action("Programme jetzt prüfen",self.check_software)
         self.action("Bildschirmfoto deinstallieren …",self.remove_screenshooter)
         self.note("Automatische Downloads nutzen nur die im signierten EVMS-Update hinterlegten, geprüften Quellen. Persönliche Dateien bleiben lokal.")
-        self.refresh_software()
-        GLib.timeout_add_seconds(3,self.refresh_software)
+        self.system_button.set_label("Systemstatus wird geprüft …")
+        self.system_button.set_sensitive(False)
+        self.system_toggle.set_sensitive(False)
+        for _,button in self.software_rows.values():button.set_sensitive(False)
+        self.tabs.connect('switch-page',lambda _,page,index:self.refresh_software() if index==self.software_index else None)
+        def periodic():
+            if self.get_mapped() and self.tabs.get_current_page()==self.software_index:self.refresh_software()
+            return True
+        GLib.timeout_add_seconds(8,periodic)
 
     def remove_screenshooter(self):
         package='xfce4-screenshooter'
@@ -918,10 +976,25 @@ class Center(Gtk.Window):
         else:surface.software_schedule(True)
 
     def refresh_software(self):
-        installed=surface.system_installed()
-        active=bool(installed) and surface.system_timer_active()
-        self.system_label.set_text(("Aktiv · "+surface.system_state()) if active else ("Systemdienst installiert · pausiert" if installed else surface.system_preparation()))
-        self.system_button.set_label("Systempaket installiert" if installed else ("Geprüftes Systempaket einmalig installieren …" if surface.system_package_ready() else "Systemautomation herunterladen und prüfen"))
+        import threading
+        if getattr(self,'checking_programs',False):return True
+        self.checking_programs=True
+        def probe():
+            try:
+                installed=surface.system_installed()
+                active=bool(installed) and surface.system_timer_active()
+                state=("Aktiv · "+surface.system_state()) if active else ("Systemdienst installiert · pausiert" if installed else surface.system_preparation())
+                ready=not installed and surface.system_package_ready()
+                GLib.idle_add(self.show_software,installed,active,state,ready)
+            except (OSError,ValueError,sp.SubprocessError):
+                GLib.idle_add(self.show_software,False,False,"Status derzeit nicht verfügbar",False)
+        threading.Thread(target=probe,daemon=True).start()
+        return True
+
+    def show_software(self,installed,active,message,ready):
+        self.checking_programs=False
+        self.system_label.set_text(message)
+        self.system_button.set_label("Systempaket installiert" if installed else ("Geprüftes Systempaket einmalig installieren …" if ready else "Systemautomation herunterladen und prüfen"))
         self.system_button.set_sensitive(not installed)
         self.system_toggle.set_label("Systemautomation pausieren" if active else "Systemautomation aktivieren")
         self.system_toggle.set_sensitive(bool(installed))
@@ -935,7 +1008,7 @@ class Center(Gtk.Window):
             if key=="onlyoffice" and installed:
                 label.set_text("Systemdienst · "+("automatisch" if active else "pausiert"))
             button.set_sensitive(not (key=="onlyoffice" and installed) and receipt is not None and state.get("state")=="ready")
-        return True
+        return False
 
     def install_software(self,key):
         path,version=surface.software_verified_package(key)

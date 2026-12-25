@@ -184,10 +184,15 @@ def alpha_region(image):
             region.union(cairo.RectangleInt(x,y,len(visible),1))
     return region
 
-def draw_shaped(w,c,image,interactive=False):
+def draw_shaped(w,c,image,interactive=False,outline_key=None):
     """Paint ARGB content and clip the actual native window to its silhouette."""
     native=w.get_window()
-    region=alpha_region(image)
+    # The opaque notch shell does not change while the eyes move.
+    if outline_key is not None and getattr(w,'outline_key',None)==outline_key:
+        region=w.visible_shape
+    else:
+        region=alpha_region(image)
+        if native is not None:w.outline_key=outline_key
     if native is not None and getattr(w,'visible_shape',None)!=region:
         native.shape_combine_region(region,0,0)
         if interactive:native.input_shape_combine_region(region,0,0)
@@ -405,7 +410,17 @@ class Tile:
                 if self.data.get('flip',True) and self.clock_previous is not None and not self.clock_animating:
                     self.clock_animating=True
                     GLib.timeout_add(33,self.clock_frame)
-        self.win.queue_draw()
+        if k=='clock':
+            visual=(wh,self.clock_stamp,self.data,datetime.date.today())
+        elif k=='storage':
+            visual=(usage[0],round(usage[1]/2**30,1))
+        elif k=='calendar':
+            visual=(self.day,self.editing,file_stamp(EVENTS))
+        else:
+            visual=(self.saved,getattr(self,'error',False))
+        if visual!=getattr(self,'visual',None):
+            self.visual=visual
+            self.win.queue_draw()
     def clock_frame(self):
         self.clock_animating=self.win.get_visible() and time.monotonic()-self.clock_started<.42
         self.win.queue_draw()
@@ -482,7 +497,10 @@ def app_pin(app,pins):
     aid=app.get_id()
     for key,kind in OFFICE_PINS.items():
         if aid=='evms-office-'+kind+'.desktop' or command=='/usr/bin/evms-center --office-launch '+kind:return key
-    if pin_key('',app.get_name(),app)=='firefox' and '4' in pins and pin_key('4',pins['4'][0],pins['4'][2])=='firefox':return '4'
+    browser=pin_key('',app.get_name(),app)
+    if browser in BROWSERS:
+        for key,(title,_,existing) in pins.items():
+            if pin_key(key,title,existing)==browser:return key
     if aid and pin_valid('app:'+aid):return 'app:'+aid
     raise ValueError('Diese App hat keine installierte Verknüpfung.')
 
@@ -534,6 +552,111 @@ def replace_factory_link(target,old,new):
     glass.write(target,new)
     target.chmod(mode)
     return True
+
+# Xfwm reads the theme from the user's data directory. The choice of theme
+# and all settings below are confined to the private EVMS Xfconf session.
+FRAME_NAME='EVMS-Graphit-1'
+FRAME_CSS="""/* EVMS WINDOW KEYS 1 */
+window headerbar.titlebar {
+  background-image: none; background-color: #303033; color: #f5f5f6;
+  min-height: 42px; padding-top: 0; padding-bottom: 0; padding-right: 0;
+}
+window headerbar.titlebar button.titlebutton {
+  background-image: none; background-color: transparent; color: #f5f5f6;
+  border: none; border-radius: 0; box-shadow: none; margin: 0;
+  min-width: 48px; min-height: 42px; padding: 0;
+  transition: background-color 100ms ease;
+}
+window headerbar.titlebar button.titlebutton:hover { background-color: #49494c; }
+window headerbar.titlebar button.titlebutton:active { background-color: #606064; }
+window headerbar.titlebar button.titlebutton.close:hover { background-color: #e81123; color: white; }
+window headerbar.titlebar button.titlebutton.close:active { background-color: #ba1020; color: white; }
+/* END EVMS WINDOW KEYS 1 */"""
+FRAME_RC="""active_text_color=#f5f5f6
+inactive_text_color=#bbbbbf
+button_offset=0
+button_spacing=0
+full_width_title=true
+frame_border_top=0
+maximized_offset=0
+show_app_icon=true
+title_horizontal_offset=8
+title_shadow_active=false
+title_shadow_inactive=false
+title_vertical_offset_active=0
+title_vertical_offset_inactive=0
+shadow_opacity=27
+shadow_delta_height=1
+shadow_delta_width=-4
+shadow_delta_x=-4
+shadow_delta_y=-5
+"""
+
+def frame_xpm(part,state):
+    inactive=state=='inactive'
+    bg='#38383b' if inactive else '#303033'
+    ink='#bbbbbf' if inactive else '#f7f7f8'
+    if state in ('prelight','pressed'):
+        bg=('#e81123' if state=='prelight' else '#ba1020') if part=='close' else ('#49494c' if state=='prelight' else '#606064')
+        ink='#ffffff'
+    width,height=48,42
+    if part in ('left','right','bottom'):width=height=4
+    elif part.startswith('top-'):width=9
+    elif part.startswith('bottom-'):width=height=9
+    elif part.startswith('title-'):width=4
+    elif part=='menu':width=30
+    rows=[['.']*width for _ in range(height)]
+    def rect(x,y,w,h):
+        for i in range(w):rows[y][x+i]=rows[y+h-1][x+i]='+'
+        for i in range(h):rows[y+i][x]=rows[y+i][x+w-1]='+'
+    if part=='hide':rows[21][18:30]=['+']*12
+    elif part=='maximize':rect(18,15,12,12)
+    elif part=='maximize-toggled':
+        rect(21,15,9,9)
+        for y in range(18,27):rows[y][18:27]=['.']*9
+        rect(18,18,9,9)
+    elif part=='close':
+        for i in range(12):
+            rows[15+i][18+i]=rows[15+i][29-i]='+'
+            if 0<i<11:rows[15+i][19+i]=rows[15+i][28-i]='*'
+    elif part.startswith(('bottom-','top-')):
+        for y in range(9):
+            for x in range(9):
+                if (8.5-x)**2+(8.5-y)**2>81:
+                    rows[y if part.startswith('top') else height-1-y][x if part.endswith('left') else width-1-x]=' '
+    palette=[f'{width} {height} 4 1','  c None','. c '+bg,'+ c '+ink,'* c #b9b9bd']
+    return '/* XPM */\nstatic char * pixmap[] = {\n'+',\n'.join('"'+line+'"' for line in palette+[''.join(row) for row in rows])+'};\n'
+
+def frame_assets():
+    assets={'themerc':FRAME_RC}
+    for part in ('left','right','bottom','top-left','top-right','bottom-left','bottom-right',
+                 'title-1','title-2','title-3','title-4','title-5','menu','hide','maximize','maximize-toggled','close'):
+        states=('active','inactive','prelight','pressed') if part in ('menu','hide','maximize','maximize-toggled','close') else ('active','inactive')
+        for state in states:assets[part+'-'+state+'.xpm']=frame_xpm(part,state)
+    return assets
+
+def install_frames():
+    folder=Path(GLib.get_user_data_dir())/'themes'/FRAME_NAME/'xfwm4'
+    if not (folder/'themerc').is_file():
+        for filename,content in reversed(list(frame_assets().items())):
+            glass.write(folder/filename,content)
+    css=P/'gtk-3.0'/'gtk.css'
+    if not css.is_symlink():
+        previous=css.read_text() if css.exists() else ''
+        if '/* EVMS WINDOW KEYS 1 */' not in previous:
+            glass.write(css,previous+'\n'+FRAME_CSS+'\n')
+    for channel_name,prop,kind,value in (
+        ('xfwm4','theme','string',FRAME_NAME),
+        ('xfwm4','button_layout','string','O|HMC'),
+        ('xfwm4','title_alignment','string','left'),
+        ('xfwm4','title_font','string','Sans 10'),
+        ('xfwm4','titleless_maximize','bool','false'),
+        ('xfwm4','double_click_action','string','maximize'),
+        ('xsettings','Gtk/DecorationLayout','string','menu:minimize,maximize,close'),
+        ('xsettings','Gtk/TitlebarDoubleClick','string','toggle-maximize')):
+        path='/general/'+prop if channel_name=='xfwm4' else '/'+prop
+        sp.run(['/usr/bin/xfconf-query','-c',channel_name,'-p',path,'-n','-t',kind,'-s',value],
+               check=True,timeout=4,capture_output=True)
 
 def desktop_icons():
     # The EVMS session has a private Xfconf profile. Leave trash, volumes,
@@ -1253,36 +1376,67 @@ def panel_cmd(start):
 def dockdesign():
     try:return channel.validate(channel.read(channel.LAST,{}))['values'].get('dock',{})
     except channel.NETFAIL:return {}
+BROWSERS={'firefox':'Firefox','chrome':'Google Chrome','chromium':'Chromium'}
+
 def app_key(name):
     if not isinstance(name,str):return ''
-    key=name.strip().casefold().removesuffix('.desktop').split('.')[-1]
+    raw=name.strip().casefold().removesuffix('.desktop')
+    key=raw.split('.')[-1]
     if key.removeprefix('mozilla ').split(' ')[0].split('-')[0]=='firefox':return 'firefox'
+    if key in ('google chrome','google chrome stable','google-chrome','google-chrome-stable','chrome','chrome-stable','google-chrome-beta','google-chrome-unstable'):return 'chrome'
+    if key in ('chromium','chromium-browser','chromium browser','chromium-bin'):return 'chromium'
     return key
 
 def task_key(task):
     key=app_key(getattr(task,"get_class_group_name",lambda:None)())
     instance=app_key(getattr(task,"get_class_instance_name",lambda:None)())
-    if 'firefox' in (key,instance):return 'firefox'
-    # Some Wnck versions expose only the class-group object. Also handle
-    # ESR, Flatpak and custom window classes without trusting a page title.
+    if key in BROWSERS:return key
+    if instance in BROWSERS:return instance
     group=getattr(task,'get_class_group',lambda:None)()
     if group:
         for method in ('get_id','get_name'):
-            if app_key(getattr(group,method,lambda:None)())=='firefox':return 'firefox'
+            browser=app_key(getattr(group,method,lambda:None)())
+            if browser in BROWSERS:return browser
     pid=task.get_pid()
     if type(pid)==int and pid>0:
         try:
-            if app_key(Path(os.readlink(f'/proc/{pid}/exe')).name)=='firefox':return 'firefox'
+            path=Path(os.readlink(f'/proc/{pid}/exe'))
+            browser=app_key(path.name.removesuffix(' (deleted)'))
+            if browser in BROWSERS:return browser
         except OSError:pass
     return key or instance or str(task.get_xid())
 
 def pin_key(pin,title,app):
     exe=app_key(Path(app.get_executable() or '').name) if app else ''
-    if app_key(title)=='firefox' or exe=='firefox':return 'firefox'
-    if pin=='4' and (not app or exe in ('env','exo-open','xdg-open','x-www-browser','flatpak','sensible-browser')):
-        cmd=app.get_commandline() if app else ''
-        if not app or 'firefox' in str(cmd).casefold() or title=='Internet':return 'firefox'
+    cmd=app.get_commandline() if app else ''
+    if not isinstance(cmd,str):cmd=''
+    # Explicit web-app launchers should keep opening their own site.
+    if '--app-id=' in cmd or '--app=' in cmd:return ''
+    if exe in BROWSERS:return exe
+    if app:
+        for method in ('get_startup_wm_class','get_id'):
+            browser=app_key(getattr(app,method,lambda:None)())
+            if browser in BROWSERS:return browser
+    if app_key(title) in BROWSERS:return app_key(title)
+    if exe in ('env','flatpak','snap','gtk-launch'):
+        for token in cmd.split()[1:]:
+            browser=app_key(Path(token.strip(chr(34)+chr(39))).name)
+            if browser in BROWSERS:return browser
+    if pin=='4' and (not app or (exe in ('env','exo-open','xdg-open','x-www-browser','flatpak','sensible-browser') and title=='Internet')):
+        return 'firefox'
     return exe
+
+def unique_pins(ids,pins):
+    seen=set()
+    result=[]
+    for pin in ids:
+        title,_,app=pins[pin]
+        key=pin_key(pin,title,app)
+        if key in BROWSERS:
+            if key in seen:continue
+            seen.add(key)
+        result.append(pin)
+    return result
 
 def dock_groups(ids,pins,tasks,limit):
     groups={}
@@ -1294,10 +1448,10 @@ def dock_groups(ids,pins,tasks,limit):
         key=pin_key(pin,title,app)
         if key and key not in ('xdg-open','env','sh','python3','exo-open'):
             targets[pin]=groups.pop(key,[])
-        items.append(('Firefox' if key=='firefox' else title,pix,app))
+        items.append((BROWSERS.get(key,title),pix,app))
     for key,windows in list(groups.items())[:limit]:
         first=windows[0]
-        items.append(('Firefox' if key=='firefox' else first.get_name() or 'Fenster',first.get_icon(),windows))
+        items.append((BROWSERS.get(key,first.get_name() or 'Fenster'),first.get_icon(),windows))
     if not items:items.append(('App hinzufügen',icon('list-add'),[]))
     return items,targets
 
@@ -1453,7 +1607,7 @@ class Dock:
         self.targets={}
         self.picker=None
         self.corner=DesktopCorner(self)
-        self.opening_until=0.
+        self.opening_until={}
         self.tide=Tide()
         self.since=0.
         self.lasttarget=0.
@@ -1573,6 +1727,7 @@ class Dock:
             if key not in ORDER and key not in self.ids:self.pins.pop(key)
         for key in self.ids:
             if key not in self.pins:self.pins[key]=app_item(key)
+        self.ids=unique_pins(self.ids,self.pins)
         tasks=[x for x in self.screen.get_windows() if not x.is_skip_tasklist() and x.get_pid()!=os.getpid()]
         self.tasks=tasks
         n=max(1,int(W/42)-len(self.ids)-3)
@@ -1581,7 +1736,13 @@ class Dock:
         height=166
         put(self.win,a+(W-width)//2,b+H-height,width,height)
         if not self.running:self.clear_reservation()
-        self.win.queue_draw()
+        visual=(tuple(self.ids),tuple((name,pix) for name,pix,_ in self.items),
+                tuple((key,len(group)) for key,group in self.targets.items()),
+                tuple(len(group) for _,_,group in self.items[len(self.ids):]),
+                self.gap,self.zoom,self.wave,self.lift,self.tone)
+        if visual!=getattr(self,'visual',None):
+            self.visual=visual
+            self.win.queue_draw()
     def clear_reservation(self):
         # A floating dock must never reserve any part of the application work area.
         win=self.win.get_window()
@@ -1735,16 +1896,17 @@ class Dock:
                 windows=self.targets.get(self.ids[i],[]) if i<len(self.ids) else item
                 self.screen.force_update()
                 live=[x for x in self.screen.get_windows() if not x.is_skip_tasklist() and x.get_pid()!=os.getpid()]
-                if self.items[i][0]=='Firefox':windows=[x for x in live if task_key(x)=='firefox']
+                browser=pin_key(pin,self.items[i][0],item) if i<len(self.ids) else ''
+                if browser in BROWSERS:windows=[x for x in live if task_key(x)==browser]
                 else:windows=[x for x in windows if x in live]
                 if len(windows)>1:
                     GLib.idle_add(self.choose_windows,windows)
                 elif windows:self.activate(windows[0],select=True)
                 elif i>=len(self.ids):return True
-                elif self.items[i][0]=='Firefox' and item:
-                    if time.monotonic()>=self.opening_until:
+                elif browser in BROWSERS and item:
+                    if time.monotonic()>=self.opening_until.get(browser,0):
                         item.launch([],None)
-                        self.opening_until=time.monotonic()+5
+                        self.opening_until[browser]=time.monotonic()+5
                 elif self.ids[i]=='start':sp.Popen(['xfce4-appfinder'])
                 elif item:item.launch([],None)
                 else:raise ValueError('Diese Anwendung fehlt auf dem Rechner.')
@@ -1753,6 +1915,12 @@ class Dock:
                 m.run()
                 m.destroy()
         return True
+def file_stamp(path):
+    try:
+        info=path.stat()
+        return info.st_ino,info.st_size,info.st_mtime_ns
+    except OSError:return None
+
 class Desktop:
     def __init__(self,paint):
         self.tiles=[Tile(k,paint) for k in NAMES]
@@ -1769,9 +1937,16 @@ class Desktop:
                 self.dock.win.hide()
                 if self.dock.running:panel_cmd(True)
             self.dock=None
-        du=shutil.disk_usage(Path.home())
-        note=read_note()
-        for t in self.tiles:t.update(data,d,rs,(du.total,du.free),note)
+        now=time.monotonic()
+        if now>=getattr(self,'storage_due',0):
+            du=shutil.disk_usage(Path.home())
+            self.usage=(du.total,du.free)
+            self.storage_due=now+20
+        stamp=file_stamp(NOTE)
+        if not hasattr(self,'note_cache') or stamp!=self.note_stamp:
+            self.note_cache=read_note()
+            self.note_stamp=stamp
+        for t in self.tiles:t.update(data,d,rs,self.usage,self.note_cache)
 def selection(a,b,width,height):
     x1,x2=sorted(clamp(int(x),0,width) for x in (a[0],b[0]))
     y1,y2=sorted(clamp(int(y),0,height) for y in (a[1],b[1]))
