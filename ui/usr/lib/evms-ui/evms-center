@@ -139,8 +139,10 @@ def power_symbol(c,x,y,focus):
     c.restore()
 
 class Island:
+    """The original EVMS eyes remain visible; only the hover area reveals power."""
     def __init__(self):
         self.open=surface.Spring()
+        self.sleep=surface.Spring()
         self.hover=False
         self.last=None
         self.hot=None
@@ -156,33 +158,48 @@ class Island:
         self.last=t
         hello=data.get("greetingSeconds",5) if data.get("troll",True) else 0
         self.ready=t>=hello+2 if hello else True
-        f=self.open.step(float(self.ready and self.hover),dt,21,.85)
+        on=self.ready and self.hover
+        after=data.get('sleepAfter',120)
+        asleep=self.ready and bool(after) and min(max(0,t-(hello+2 if hello else 0)),max(0,idle))>=after and not on
+        self.sleep.step(float(asleep),dt,13,.94)
+        f=surface.clamp(self.open.step(float(on),dt,19,.78),0,1)
         small=data.get("notchWidth",104)
         if hello:
             a=surface.ease((t-hello)/.42)
             b=surface.ease((t-hello-1.73)/.42)
-            self.width=(366-124*a)*(1-b)+b*small+10*f
-            self.height=(66-22*a)*(1-b)+b*36+4*f
+            self.width=(366-124*a)*(1-b)+b*small+66*f
+            self.height=(66-22*a)*(1-b)+b*36+14*f
         else:
-            self.width=small+10*f; self.height=36+4*f
+            self.width=small+66*f
+            self.height=36+14*f
+        # The host is 366px wide and the remote base width is at most 240px.
+        self.width=min(366,self.width)
         if self.pointer is not None:
             x,y=self.pointer
             self.hot=self.hit(x+self.width/2,y)
+        else:self.hot=None
+    def power_position(self):
+        return self.width-30,self.height/2
     def hit(self,x,y):
-        return 0 if self.ready and 0<=x<=self.width and 0<=y<=self.height else None
+        if not (self.ready and self.hover and self.open.x>=.84):return None
+        px,py=self.power_position()
+        return 0 if (x-px)**2+(y-py)**2<=20**2 else None
     def point(self,x,y,W):
         self.hover=True
         self.pointer=(x-W/2,y)
         self.hot=self.hit(x-(W-self.width)/2,y)
         return self.hot
     def leave(self):
-        self.hover=False; self.hot=None; self.pointer=None
+        self.hover=False
+        self.hot=None
+        self.pointer=None
     def render(self,c,W,H,data):
         surface.fresh(c)
         w,h=self.width,self.height
         t=self.t
         hello=data.get("greetingSeconds",5) if data.get("troll",True) else 0
         f=surface.clamp(self.open.x,0,1)
+        z=surface.clamp(self.sleep.x,0,1)
         c.save(); c.translate((W-w)/2,0)
         c.set_source_rgb(*col(data.get("notchColor"),(.022,.024,.035)))
         r=min(23,h/2)
@@ -190,18 +207,51 @@ class Island:
         c.arc(w-r,h-r,r,0,math.pi/2); c.arc(r,h-r,r,math.pi/2,math.pi)
         c.close_path(); c.fill_preserve(); c.clip()
         if hello and t<hello:
-            pic=greeting(group(time.localtime().tm_hour)); scale=52/pic.get_height(); pw=pic.get_width()*scale
-            c.save(); c.rectangle(14,0,pw*min(1,t/1.6),h); c.clip()
-            c.translate(14,(h-52)/2); c.scale(scale,scale); c.set_source_surface(pic,0,0)
-            c.paint_with_alpha(surface.ease((hello-t)/.22)); c.restore()
-            label(c,data["name"],(w+pw)/2,h/2,23,w-pw-42,(1,1,1,surface.ease((t-.75)*2)*surface.ease((hello-t)/.22)))
+            try:
+                pic=greeting(group(time.localtime().tm_hour)); scale=52/pic.get_height(); pw=pic.get_width()*scale
+                c.save(); c.rectangle(14,0,pw*min(1,t/1.6),h); c.clip()
+                c.translate(14,(h-52)/2); c.scale(scale,scale); c.set_source_surface(pic,0,0)
+                c.paint_with_alpha(surface.ease((hello-t)/.22)); c.restore()
+                label(c,data["name"],(w+pw)/2,h/2,23,w-pw-42,(1,1,1,surface.ease((t-.75)*2)*surface.ease((hello-t)/.22)))
+            except (OSError,cairo.Error):
+                label(c,data["name"],w/2,h/2,23,w-26,(1,1,1,1))
         elif hello and t<hello+2:
             alpha=surface.ease((t-hello)/.24)*surface.ease((hello+2-t)/.35)
             label(c,"Lass uns starten!",w/2,h/2,17,w-26,(1,1,1,alpha))
-        if self.ready:
-            if f>.001:
-                c.set_source_rgba(1,.20,.25,.13*f); c.arc(w/2,h/2,15.5,0,math.tau); c.fill()
-            power_symbol(c,w/2,h/2,f)
+        # Restore the original 2.3.4 animated eyes, including blinking and sleeping.
+        # They remain visible independently of the login-greeting preference.
+        appear=surface.ease((t-hello-1.92)/.37) if hello else 1
+        if appear>0:
+            center=(w/2)*(1-f)+min(w/2-32,40)*f-10*z
+            look=2.2*math.sin(1.74*t)+.85*math.sin(.93*t)
+            if self.pointer is not None:
+                target=self.pointer[0]+w/2
+                look=surface.clamp((target-center)/18,-4,4)
+            for i,side in enumerate((-1,1)):
+                phase=t-.047*i
+                blink=math.exp(-((phase%4.45-2.33)/.085)**2)
+                opening=(1-blink)*(1-z)
+                x=center+side*(9.6-1.6*f)+look
+                y=h/2+math.sin(phase*2.35)*1.15*(1-z)+1.2*z+.7*side*math.sin(math.pi*f)
+                c.save();c.translate(x,y)
+                c.scale((3.55+1.6*(1-opening))*(.45+.55*appear),1.05+5.9*opening*appear)
+                c.arc(0,0,1,0,math.tau)
+                c.set_source_rgba(*col(data.get('eyesColor'),(.96,.98,1)),appear)
+                c.fill();c.restore()
+            if z>.01:
+                for i,ch in enumerate("ZzZ"):
+                    label(c,ch,center+22+9*i,h/2+5-4*i+1.8*math.sin(t*2+i),9+i,10,(.63,.8,1,.93*z))
+        if self.ready and f>.25:
+            alpha=surface.ease((f-.25)/.66)
+            px,py=self.power_position()
+            c.push_group()
+            c.set_source_rgba(1,1,1,.18)
+            c.rectangle(px-29,py-10,1,20); c.fill()
+            focus=1 if self.hot==0 else 0
+            if focus:
+                c.set_source_rgba(1,.20,.25,.17);c.arc(px,py,18,0,math.tau);c.fill()
+            power_symbol(c,px,py,focus)
+            c.pop_group_to_source();c.paint_with_alpha(alpha)
         c.restore()
 
 def installed_version(package):
@@ -303,7 +353,7 @@ def widgets():
         if type(layout.get("seconds")) is bool:data["seconds"]=layout["seconds"]
         if layout.get("sleep") in (60,120,300,600,0):data["sleepAfter"]=layout["sleep"]
         try:
-            idle=int(sp.check_output(["xprintidle"],timeout=.5))/1000 if data["troll"] else 0
+            idle=int(sp.check_output(["xprintidle"],timeout=.5))/1000 
         except (OSError,sp.SubprocessError,ValueError): idle=0
         try:
             rs=surface.rects()
@@ -364,7 +414,7 @@ class Center(Gtk.Window):
             self.box.add(Gtk.Label(label="Dein Name in der Begrüßung",xalign=0))
             self.box.add(self.name)
             self.clock=Gtk.CheckButton(label="Große Uhr auf dem Desktop")
-            self.troll=Gtk.CheckButton(label="Begrüßung in der Notch beim Anmelden")
+            self.troll=Gtk.CheckButton(label="Begrüßung beim Anmelden (Troll bleibt sichtbar)")
             self.box.add(self.clock)
             self.box.add(self.troll)
             self.bg=Gtk.ComboBoxText()
@@ -385,7 +435,8 @@ class Center(Gtk.Window):
             self.action("Verbindung trennen",self.disconnect_file)
             self.reload()
             self.page("System")
-            for title,cmd in [("Dock sichern oder wiederherstellen","xfce4-panel-profiles"),("Farben und Symbole","xfce4-appearance-settings"),("Ton","pavucontrol"),("Netzwerkverbindungen","nm-connection-editor"),("Alle Xfce-Einstellungen","xfce4-settings-manager"),("Abmelden oder ausschalten","xfce4-session-logout")]:
+            self.action("Ton prüfen und Ausgabegerät wählen",self.audio_settings)
+            for title,cmd in [("Dock sichern oder wiederherstellen","xfce4-panel-profiles"),("Farben und Symbole","xfce4-appearance-settings"),("Netzwerkverbindungen","nm-connection-editor"),("Alle Xfce-Einstellungen","xfce4-settings-manager"),("Abmelden oder ausschalten","xfce4-session-logout")]:
                 self.action(title,lambda cmd=cmd:self.launch(*cmd.split()))
         else:
             self.page("Anmeldung")
@@ -429,6 +480,77 @@ class Center(Gtk.Window):
         self.office_page()
         self.software_page()
         self.show_all()
+
+    def audio_settings(self):
+        dlg=Gtk.Dialog(title="EVMS · Ton",transient_for=self,modal=True)
+        dlg.add_button("Schließen",Gtk.ResponseType.CLOSE)
+        dlg.set_default_size(535,310)
+        content=dlg.get_content_area()
+        box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=10,border_width=16)
+        content.add(box)
+        status=Gtk.Label(xalign=0,wrap=True,max_width_chars=55)
+        box.add(status)
+        box.add(Gtk.Label(label="Ausgabegerät wählen (Lautsprecher, Kopfhörer oder HDMI)",xalign=0,wrap=True))
+        combo=Gtk.ComboBoxText();box.add(combo)
+        row=Gtk.Box(spacing=8)
+        box.add(row)
+        activate=Gtk.Button(label="Ton aktivieren (35 %)");row.add(activate)
+        test=Gtk.Button(label="Leisen Testton abspielen");row.add(test)
+        internal=Gtk.Button(label="Interne Lautsprecher aktivieren (35 %)");box.add(internal)
+        refresh=Gtk.Button(label="Ausgabegeräte erneut prüfen");box.add(refresh)
+        start=Gtk.Button(label="Installierte Audiodienste starten");box.add(start)
+        mixer=Gtk.Button(label="Ausführliche Lautstärkeeinstellungen");box.add(mixer)
+        diagnose=Gtk.Button(label="Tondiagnose anzeigen / kopieren");box.add(diagnose)
+        backend=None
+        rows=[]
+        def update(*_):
+            nonlocal backend,rows
+            selected=combo.get_active_id()
+            backend,rows=surface.audio_snapshot()
+            combo.remove_all()
+            for item in rows:
+                detail=(" · stumm" if item["muted"] else "")+(" · "+str(item["volume"])+" %" if item["volume"] is not None else "")
+                combo.append(item["id"],item["label"]+detail)
+            choice=next((x["id"] for x in rows if x["id"]==selected),None) or next((x["id"] for x in rows if x["default"]),None)
+            if choice:combo.set_active_id(choice)
+            elif rows:combo.set_active(0)
+            activate.set_sensitive(bool(rows));test.set_sensitive(bool(rows))
+            status.set_text(("Audioausgabe erkannt · "+("PulseAudio-kompatibel" if backend=="pactl" else "PipeWire")) if rows else "Keine echte Audioausgabe erkannt. Prüfe Audiodienste und Hardware mit der Diagnose.")
+        def safe(fn):
+            def run(*_):
+                try:fn()
+                except (OSError,ValueError,sp.SubprocessError) as err:status.set_text(str(err)[:300])
+            return run
+        def enable():
+            surface.audio_activate(backend,combo.get_active_id())
+            update();status.set_text("Ausgabe gewählt und auf 35 % aktiviert. Teste den Ton.")
+        def enable_internal():
+            device=surface.audio_activate_internal()
+            update();combo.set_active_id(device);status.set_text("Interner Lautsprecher gewählt und auf 35 % aktiviert. Teste den Ton.")
+        def start_audio():
+            if self.dialog("Die bereits installierten Audiodienste deines Benutzerkontos starten? Es wird nichts installiert oder gelöscht.",True):
+                msg=surface.audio_start_services();update();status.set_text(msg)
+        def diagnostic():
+            report=surface.audio_diagnostic()
+            detail=Gtk.Dialog(title="EVMS · Tondiagnose",transient_for=dlg,modal=True)
+            detail.add_buttons("Kopieren",Gtk.ResponseType.APPLY,"Schließen",Gtk.ResponseType.CLOSE)
+            detail.set_default_size(575,370)
+            view=Gtk.TextView(editable=False,monospace=True,wrap_mode=Gtk.WrapMode.WORD_CHAR,left_margin=12,right_margin=12,top_margin=12)
+            view.get_buffer().set_text(report)
+            scroll=Gtk.ScrolledWindow();scroll.add(view);detail.get_content_area().add(scroll);detail.show_all()
+            if detail.run()==Gtk.ResponseType.APPLY:
+                Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(report,-1)
+                status.set_text("Diagnose kopiert. Du kannst sie im Chat einfügen.")
+            detail.destroy()
+        activate.connect("clicked",safe(enable))
+        internal.connect("clicked",safe(enable_internal))
+        test.connect("clicked",safe(lambda:surface.audio_test(backend)))
+        refresh.connect("clicked",safe(update))
+        start.connect("clicked",safe(start_audio))
+        mixer.connect("clicked",safe(lambda:self.launch("pavucontrol")))
+        diagnose.connect("clicked",safe(diagnostic))
+        update();dlg.show_all();dlg.run();dlg.destroy()
+
 
     def office_page(self):
         self.page("Office")

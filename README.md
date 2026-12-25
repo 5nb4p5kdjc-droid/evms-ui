@@ -22,7 +22,7 @@ Zur lokalen Paketprüfung im Projektverzeichnis mit Python 3 und dpkg-dev `pytho
 
 Unter **EVMS-Zentrale → Programme** lädt EVMS die offiziellen ONLYOFFICE Desktop Editors automatisch als Linux-DEB und bietet das geprüfte Paket zur Installation mit GDebi an. Die manuelle Herstellerseite bleibt unter **Office** erreichbar. Die vier EVMS-Verknüpfungen werden beim nächsten EVMS-Anmelden im Anwendungsmenü und auf dem Desktop angelegt, ohne vorhandene Dateien zu überschreiben. Vor der ONLYOFFICE-Installation öffnen die drei Editor-Verknüpfungen die Programmverwaltung. Das Dock-Kontextmenü öffnet die Office-Zentrale und bei installiertem Editor die drei Dokumenttypen. EVMS Note steht unabhängig von ONLYOFFICE zur Verfügung: lokale Notizbücher, Abschnitte und Seiten, Textformatierung, Suche über alle Seiten, Aufzählungen, Aufgaben, Texttabellen, Dateianhänge, Freihandzeichnungen, Rückgängig/Wiederholen, HTML-Export sowie ZIP-Sicherungen und Import als Kopie. Bestehende einfache Notizen werden automatisch migriert. Alles bleibt im Benutzerprofil. Es ist kein Microsoft OneNote-Client; .one-Import, OCR, Handschrifterkennung und Cloud-Synchronisation werden nicht unterstützt. ONLYOFFICE bleibt ein eigenständiges Programm; das signierte UI-Update installiert keine Fremdsoftware ohne bewusste Bestätigung und ändert keine Dateizuordnungen.
 
-Nach der Anmeldebegrüßung zeigt die Notch ausschließlich einen roten Ausschaltknopf. Ein Klick öffnet eine Bestätigung, anschließend wird regulär über die Xfce-Sitzung heruntergefahren.
+Nach der Anmeldebegrüßung zeigt die Notch dauerhaft den EVMS-Troll mit seinen animierten Augen. Beim Darüberfahren öffnet sich die Notch und zeigt rechts ausschließlich den roten Ausschaltknopf. Nur ein Klick auf diesen Knopf öffnet die Bestätigung; die Augen selbst lösen kein Herunterfahren aus.
 
 ## Automatische Programmverwaltung (ab 2.3.6)
 
@@ -80,3 +80,9 @@ bleiben separat in der Systemverwaltung.
 ## Dock-Stabilität (EVMS UI 2.3.8)
 
 Beim Wechsel zur EVMS-Leiste und beim Live-Update wird die Xfce-Leiste über ihren Sitzungs-D-Bus beendet. Eine bereits beendete oder gleichzeitig verschwindende Leiste wird ohne Popup behandelt; beim Abschalten des EVMS-Docks wird die native Leiste nur bei fehlendem D-Bus-Namen gestartet. Die Systemautomation bleibt unverändert.
+
+## Troll und Ton (EVMS UI 2.3.9)
+
+Die animierten Troll-Augen aus EVMS 2.3.4 sind dauerhaft wieder sichtbar. Blinzeln, Blickbewegung, Schlafmodus, Aufwachen beim Darüberfahren und sanfte Öffnungsanimation bleiben erhalten. Die Einstellung zur Begrüßung betrifft nur die Anmeldung, nicht die Anwesenheit des Trolls.
+
+Unter **EVMS-Zentrale → System → Ton prüfen und Ausgabegerät wählen** zeigt EVMS die erkannten PulseAudio-kompatiblen oder WirePlumber/PipeWire-Ausgänge. Der Benutzer kann ausdrücklich den erkannten internen PCI-Analog-Lautsprecher oder einen anderen Ausgang wählen, auf 35 Prozent stellen und entstummen, einen kurzen leisen Testton abspielen, vorhandene Benutzerdienste starten oder eine lokale Hardwarediagnose kopieren. EVMS installiert keine konkurrierenden Audioserver, ändert keine Kernelmodule und überträgt keine Diagnosedaten. Geräte, die als Dummy-Ausgabe erscheinen, werden nicht als echte Lautsprecher angeboten. Fehlende Hardware oder Treiber müssen anhand der Diagnose geklärt werden.

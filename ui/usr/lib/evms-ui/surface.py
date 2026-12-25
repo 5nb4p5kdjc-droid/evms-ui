@@ -655,6 +655,157 @@ def software_schedule(force=False):
         except OSError:pass
     return True
 
+# Local, non-privileged audio controls. No package installation, root access or uploads.
+def audio_cmd(*args,timeout=4):
+    exe=shutil.which(args[0])
+    if not exe:raise ValueError(args[0]+' ist nicht installiert.')
+    result=sp.run([exe,*args[1:]],text=True,capture_output=True,timeout=timeout,check=True,
+        env=dict(os.environ,LC_ALL='C'))
+    return result.stdout.strip()
+def audio_pulse_outputs(raw,default):
+    import re
+    rows=[]
+    for sink in raw if isinstance(raw,list) else []:
+        if not isinstance(sink,dict):continue
+        name=sink.get('name')
+        description=sink.get('description')
+        if not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_.:+-]{1,250}',name):continue
+        properties=sink.get('properties')
+        if name=='auto_null' or (isinstance(properties,dict) and properties.get('device.class')=='abstract'):continue
+        values=[]
+        volume=sink.get('volume',{})
+        for channel in volume.values() if isinstance(volume,dict) else []:
+            percent=channel.get('value_percent','') if isinstance(channel,dict) else ''
+            match=re.fullmatch(r'\s*(\d{1,3})%\s*',str(percent))
+            if match:values.append(int(match[1]))
+        row=dict(id=name,label=str(description or name)[:160],default=name==default,
+            muted=sink.get('mute') is True,volume=max(values) if values else None)
+        # Match an actual internal speaker port on a PCI analog output, never HDMI/USB.
+        ports=sink.get('ports',[])
+        if isinstance(ports,dict):ports=[dict(v,name=k) for k,v in ports.items() if isinstance(v,dict)]
+        if name.startswith('alsa_output.pci-') and 'analog' in name and isinstance(ports,list):
+            for port in ports:
+                if not isinstance(port,dict):continue
+                portname=port.get('name','')
+                if (isinstance(portname,str) and re.fullmatch(r'analog-output-speaker(?:-[a-zA-Z0-9_-]+)?',portname)
+                    and str(port.get('availability','unknown')).lower() not in ('not available','no','unavailable')):
+                    row['speaker_port']=portname;break
+        rows.append(row)
+    return rows
+def audio_wire_outputs(raw):
+    import re
+    rows=[];section=False
+    for line in raw.splitlines():
+        # WirePlumber prints a Unicode tree. Only read the Audio/Sinks section.
+        line=re.sub(r'^[\s│├└─┌┐┬┼]+','',line).strip()
+        if line=='Sinks:':section=True;continue
+        if section and line.endswith(':'):break
+        if not section:continue
+        match=re.fullmatch(r'(\*)?\s*(\d+)\.\s+(.+?)\s+\[vol:\s*([0-9.]+)([^\]]*)\]',line)
+        if not match:continue
+        name=match[3]
+        if 'dummy output' in name.lower() or 'auto_null' in name.lower():continue
+        try:volume=round(float(match[4])*100)
+        except ValueError:continue
+        rows.append(dict(id=match[2],label=name[:160],default=bool(match[1]),
+            muted='MUTED' in match[5].upper(),volume=volume))
+    return rows
+def audio_snapshot():
+    backend=None
+    try:
+        raw=json.loads(audio_cmd('pactl','-f','json','list','sinks'))
+        rows=audio_pulse_outputs(raw,audio_cmd('pactl','get-default-sink'))
+        if rows:return 'pactl',rows
+        backend='pactl'
+    except (OSError,ValueError,sp.SubprocessError,TypeError):pass
+    try:
+        rows=audio_wire_outputs(audio_cmd('wpctl','status'))
+        if rows:return 'wpctl',rows
+        backend=backend or 'wpctl'
+    except (OSError,ValueError,sp.SubprocessError):pass
+    return backend,[]
+def audio_activate(backend,device):
+    actual,rows=audio_snapshot()
+    if actual!=backend or not any(row['id']==device for row in rows):
+        raise ValueError('Das Ausgabegerät ist nicht mehr verfügbar. Bitte erneut prüfen.')
+    if backend=='pactl':
+        audio_cmd('pactl','set-default-sink',device)
+        audio_cmd('pactl','set-sink-volume',device,'35%')
+        audio_cmd('pactl','set-sink-mute',device,'0')
+    elif backend=='wpctl':
+        audio_cmd('wpctl','set-default',device)
+        audio_cmd('wpctl','set-volume',device,'35%')
+        audio_cmd('wpctl','set-mute',device,'0')
+    else:raise ValueError('Kein kompatibler Audiodienst vorhanden.')
+def audio_activate_internal():
+    backend,rows=audio_snapshot()
+    candidates=[row for row in rows if row.get('speaker_port')]
+    if backend!='pactl' or len(candidates)!=1:
+        raise ValueError('Kein eindeutiger interner Lautsprecher erkannt. Wähle die interne Analog-Ausgabe manuell oder kopiere die Tondiagnose.')
+    target=candidates[0]
+    audio_cmd('pactl','set-sink-port',target['id'],target['speaker_port'])
+    audio_activate(backend,target['id'])
+    return target['id']
+
+def audio_test(backend):
+    import wave,struct,tempfile
+    if backend=='pactl' and shutil.which('paplay'):cmd='paplay'
+    elif shutil.which('pw-play'):cmd='pw-play'
+    elif shutil.which('aplay'):cmd='aplay'
+    else:raise ValueError('Kein Audioplayer für den Testton vorhanden.')
+    # Short, deliberately quiet diagnostic signal with a smooth fade.
+    with tempfile.TemporaryDirectory(prefix='evms-audio-') as tmp:
+        path=Path(tmp)/'test.wav'
+        rate=22050;duration=.7;n=int(rate*duration)
+        with wave.open(str(path),'wb') as sound:
+            sound.setnchannels(1);sound.setsampwidth(2);sound.setframerate(rate)
+            signal=b''.join(struct.pack('<h',int(2500*min(1,i/(rate*.05),(n-i)/(rate*.05))*math.sin(2*math.pi*523*i/rate))) for i in range(n))
+            sound.writeframes(signal)
+        audio_cmd(cmd,str(path),timeout=6)
+def audio_services():
+    states={}
+    for service in ('pipewire.service','pipewire-pulse.service','wireplumber.service','pulseaudio.service'):
+        try:
+            load=audio_cmd('systemctl','--user','show','-p','LoadState','--value',service,timeout=2)
+            if load!='loaded':continue
+            state=audio_cmd('systemctl','--user','show','-p','ActiveState','--value',service,timeout=2)
+            states[service]=state
+        except (OSError,ValueError,sp.SubprocessError):pass
+    return states
+def audio_start_services():
+    # A conscious click starts installed user services only. Never replace a working
+    # PulseAudio server with PipeWire or install conflicting sound packages.
+    states=audio_services()
+    pulse='pulseaudio.service';bridge='pipewire-pulse.service'
+    core=('pipewire.service','wireplumber.service')
+    if states.get(pulse)=='active':
+        return 'PulseAudio ist bereits aktiv. Bitte prüfe Ausgabegerät und Hardware.'
+    if states.get(bridge)=='active' and all(states.get(k)=='active' for k in core):
+        return 'PipeWire ist bereits aktiv. Bitte prüfe Ausgabegerät und Hardware.'
+    if pulse in states and bridge in states and states.get(bridge)!='active':
+        raise ValueError('PulseAudio und PipeWire-Pulse sind beide eingerichtet. Bitte zuerst die Diagnose prüfen; EVMS wählt nicht automatisch zwischen ihnen.')
+    if all(k in states for k in core) and (bridge in states or pulse not in states):
+        units=[*core]+([bridge] if bridge in states else [])
+    elif pulse in states:units=[pulse]
+    else:raise ValueError('Kein vollständiger Audiodienst gefunden. Die Hardware- und Paketdiagnose hilft bei der Einrichtung.')
+    audio_cmd('systemctl','--user','start',*units,timeout=12)
+    return 'Installierte Audiodienste wurden gestartet. Ausgabegeräte werden erneut geprüft.'
+def audio_diagnostic():
+    backend,rows=audio_snapshot()
+    lines=['EVMS-Tondiagnose','Audiodienst: '+(backend or 'nicht erreichbar')]
+    for row in rows:
+        lines.append(('Standard: ' if row['default'] else 'Ausgabe: ')+row['label']+
+            (' · stumm' if row['muted'] else '')+(' · '+str(row['volume'])+' %' if row['volume'] is not None else ''))
+    if not rows:lines.append('Keine echte Audioausgabe erkannt.')
+    for service,state in audio_services().items():lines.append(service+': '+state)
+    try:lines+=['','ALSA-Geräte:',audio_cmd('aplay','-l')]
+    except (OSError,ValueError,sp.SubprocessError):lines+=['','ALSA-Geräte konnten nicht abgefragt werden.']
+    try:
+        hardware=[x for x in audio_cmd('lspci','-nn').splitlines() if 'audio' in x.lower() or 'multimedia' in x.lower()]
+        if hardware:lines+=['','Audio-Hardware:',*hardware]
+    except (OSError,ValueError,sp.SubprocessError):pass
+    return '\n'.join(lines)
+
 def office_command():
     return next((name for name in ('onlyoffice-desktopeditors','desktopeditors') if shutil.which(name)),None)
 def office_args(kind):

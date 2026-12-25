@@ -43,7 +43,34 @@ with tempfile.TemporaryDirectory() as h:
     backup=Path(h)/'backup.zip';notes.backup(backup);html=Path(h)/'page.html';notes.export_html(n,html);assert 'Planung' in html.read_text()
     restored=api['NoteStore'](p/'restored.json');restored.import_backup(backup);assert any(x['title']=='Planung' and x['body']==n['body'] for x in restored.items);assert any(x['title']=='Alte Notiz' for x in restored.items)
     reread=api['NoteStore'](file);assert reread.get(n['id'])['body']==n['body'];assert reread.get('legacy')['body']=='Hallo Welt'
-    island=api['Island']();island.advance(8,dict(troll=True,greetingSeconds=5),0);assert island.hit(island.width/2,island.height/2)==0
+    # Troll eyes are present at rest, including when login greeting is disabled.
+    def notch_pixels(island,data):
+        image=cairo.ImageSurface(cairo.FORMAT_ARGB32,366,66);island.render(cairo.Context(image),366,66,data);image.flush()
+        pixels=bytes(image.get_data());bright=red=0
+        for b,g,r,a in zip(pixels[0::4],pixels[1::4],pixels[2::4],pixels[3::4]):
+            bright+=r>200 and g>200 and b>200 and a>200
+            red+=r>170 and r>g*1.35 and r>b*1.35 and a>100
+        return bright,red
+    data=dict(troll=True,greetingSeconds=5,sleepAfter=120)
+    island=api['Island']();island.advance(8,data,0)
+    bright,red=notch_pixels(island,data);assert bright>20 and red==0
+    assert island.hit(island.width/2,island.height/2) is None
+    island.point(183,18,366)
+    for i in range(1,70):island.advance(8+i/60,data,0)
+    assert island.open.x>.9
+    bright,red=notch_pixels(island,data);assert bright>20 and red>20
+    assert island.hit(*island.power_position())==0 and island.hit(40,island.height/2) is None
+    island.leave()
+    assert island.hit(*island.power_position()) is None
+    for i in range(70,150):island.advance(8+i/60,data,0)
+    assert island.open.x<.01 and notch_pixels(island,data)[0]>20 and notch_pixels(island,data)[1]==0
+    for i in range(60):island.advance(200+i/60,data,190)
+    assert island.sleep.x>.9 and notch_pixels(island,data)[0]>0
+    quiet=api['Island']();quiet.advance(0,dict(troll=False),0)
+    assert quiet.ready and notch_pixels(quiet,dict(troll=False))[0]>20
+    # Build the real audio dialog without connecting to any audio device.
+    with patch.object(surface,'audio_snapshot',return_value=('pactl',[dict(id='alsa_output.test',label='Test-Lautsprecher',default=True,muted=False,volume=35)])),patch.object(Gtk.Dialog,'run',return_value=Gtk.ResponseType.CLOSE):
+        center.audio_settings()
     with patch.object(Gtk,'MessageDialog') as d,patch.object(api['sp'],'Popen') as launch:
         d.return_value.run.return_value=Gtk.ResponseType.CANCEL;api['quick_action'](None);launch.assert_not_called();d.return_value.run.return_value=Gtk.ResponseType.YES;api['quick_action'](None);launch.assert_called_once_with(['xfce4-session-logout','--halt'])
     window.hide();center.hide();print('PASS: real GTK Office center, shortcut creation, note migration, hierarchy, persistent formatting, undo/redo, checklist, attachments, backup import, HTML export, notch confirmation')
