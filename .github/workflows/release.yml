@@ -2,7 +2,7 @@ name: EVMS UI · Debian 13
 on:
   push:
     branches: [main]
-    paths: ['ui/**', 'client/**', 'repository.py', '.github/workflows/release.yml']
+    paths: ['ui/**', 'client/**', 'tests/**', 'repository.py', '.github/workflows/release.yml']
   workflow_dispatch:
   schedule:
     - cron: '19 4 * * 2'
@@ -30,64 +30,8 @@ jobs:
           export SOURCE_DATE_EPOCH="$(git log -1 --pretty=%ct -- ui)"
           python3 repository.py "$RUNNER_TEMP/archive"
           sudo apt-get -qq update
-          sudo apt-get -qq install --no-install-recommends -y xvfb xauth python3-cairo python3-gi python3-gi-cairo gir1.2-gtk-3.0
-          xvfb-run -a /usr/bin/python3 -IB - <<'PY'
-          import os, runpy, tempfile
-          from pathlib import Path
-          with tempfile.TemporaryDirectory() as h:
-              p=Path(h)/'.config/evms-desktop'
-              p.mkdir(parents=True)
-              os.environ.update(HOME=h,EVMS_SESSION="1",XDG_CONFIG_HOME=str(p))
-              api=runpy.run_path("ui/usr/lib/evms-ui/evms-center",run_name="test")
-              c=api["Center"]()
-              assert c.tabs.get_n_pages()==7
-              c.tabs.set_current_page(5)
-              assert c.tabs.get_current_page()==5
-              assert c.tabs.get_tab_label_text(c.tabs.get_nth_page(c.office_index))=="Office"
-              assert c.office_index==6
-              from unittest.mock import patch
-              import io, cairo
-              surface=api["surface"]
-              desktop=Path(h)/"Desktop"
-              menu=Path(h)/"data"
-              with patch.object(surface,"office_command",return_value="onlyoffice-desktopeditors"), patch.object(surface.GLib,"get_user_data_dir",return_value=str(menu)), patch.object(surface.GLib,"get_user_special_dir",return_value=str(desktop)):
-                  c.refresh_office()
-                  assert all(b.get_sensitive() for b in c.office_buttons)
-                  for kind,name,desc,flag,_ in surface.OFFICE_APPS:
-                      assert surface.office_args(kind)==(["onlyoffice-desktopeditors","--new:"+flag] if flag else ["/usr/bin/evms-center","--office-notes"])
-                      icon=cairo.ImageSurface.create_from_png(io.BytesIO(surface.office_icon(kind)))
-                      assert icon.get_width()==96 and icon.get_height()==96
-                  assert surface.office_shortcuts(True)==8
-                  assert surface.office_shortcuts(True)==0
-                  assert len(list(desktop.glob("*.desktop")))==4
-              with patch.object(surface,"office_command",return_value=None):
-                  c.refresh_office()
-                  assert c.note_button.get_sensitive() and not any(b.get_sensitive() for b in c.office_buttons)
-              note_path=p/"test-notes.json"
-              notes=api["NoteStore"](note_path)
-              entry=notes.add();entry["title"]="Testnotiz";entry["body"]="Offline gespeichert";notes.save()
-              assert api["NoteStore"](note_path).get(entry["id"])["body"]=="Offline gespeichert"
-              window=api["NoteWindow"](notes)
-              assert window.title_entry.get_text()=="Testnotiz"
-              window.buffer.set_text("Bearbeitet");assert window.flush()
-              assert api["NoteStore"](note_path).get(entry["id"])["body"]=="Bearbeitet"
-              window.hide()
-              notch=api["Island"]()
-              notch.advance(8,dict(troll=True,greetingSeconds=5),0)
-              assert notch.hit(notch.width/2,notch.height/2)==0 and notch.hit(-1,10) is None
-              notch.advance(0,dict(troll=False),0)
-              assert notch.ready
-              Gtk=api["Gtk"]
-              with patch.object(Gtk,"MessageDialog") as dlg,patch.object(api["sp"],"Popen") as launch:
-                  dlg.return_value.run.return_value=Gtk.ResponseType.CANCEL
-                  api["quick_action"](None)
-                  launch.assert_not_called()
-                  dlg.return_value.run.return_value=Gtk.ResponseType.YES
-                  api["quick_action"](None)
-                  launch.assert_called_once_with(["xfce4-session-logout","--halt"])
-              print("EVMS-Zentrale · 7 tabs, Office and safe shutdown verified")
-              c.hide()
-          PY
+          sudo apt-get -qq install --no-install-recommends -y xvfb xauth python3-cairo python3-gi python3-gi-cairo gir1.2-gtk-3.0 desktop-file-utils
+          xvfb-run -a /usr/bin/python3 -IB tests/test_ui.py
           cd "$RUNNER_TEMP/archive"
           dpkg-deb --info evms-ui_*.deb
           dpkg-deb -x evms-ui_*.deb check

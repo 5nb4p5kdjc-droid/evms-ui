@@ -334,6 +334,9 @@ def widgets():
         GLib.timeout_add((16 if changing else 40) if notch.get_visible() else 700,tick)
         return False
     if not surface.LAYOUT.exists():surface.commit(sleep=120,dock=True,calendar=True,storage=True,note=True)
+    # All four launchers are available immediately after signing into EVMS; never replace user files.
+    try:surface.office_shortcuts(on_desktop=True)
+    except (OSError,ValueError) as err:print('EVMS Office-Verknüpfungen:',err,file=sys.stderr)
     channel.timer(current,lambda d: store(CONF,json.dumps(d,ensure_ascii=False)),wallpaper,screen.is_composited)
     sync()
     refresh()
@@ -474,7 +477,7 @@ class Center(Gtk.Window):
     def add_office_shortcuts(self):
         if not active():raise ValueError("Bitte zuerst bei EVMS anmelden.")
         num=surface.office_shortcuts(on_desktop=True)
-        extra="\nNach der ONLYOFFICE-Installation kannst du die übrigen Symbole auf dieselbe Weise ergänzen." if not surface.office_command() else ""
+        extra="\nDie drei Office-Symbole öffnen zuerst die Installationshilfe, bis ONLYOFFICE installiert ist." if not surface.office_command() else ""
         self.dialog(f"{num} neue Verknüpfung(en) angelegt. Bestehende Verknüpfungen wurden nicht überschrieben. Xfce fragt eventuell beim ersten Start nach Vertrauen."+extra)
 
     def toggle_program(self,*args):
@@ -610,108 +613,384 @@ class Center(Gtk.Window):
         if self.dialog(f"{package} von {old} auf {version} aktualisieren?\nNur fortfahren, wenn du der Quelle vertraust. GDebi öffnet die Paketinstallation.",True):
             self.launch("gdebi-gtk",str(path))
 
+NOTE_STYLES={
+    'bold':{'weight':Pango.Weight.BOLD},'italic':{'style':Pango.Style.ITALIC},
+    'underline':{'underline':Pango.Underline.SINGLE},'strike':{'strikethrough':True},
+    'heading':{'weight':Pango.Weight.BOLD,'scale':1.5},'highlight':{'background':'#fff0a0','foreground':'#26202b'},
+}
 class NoteStore:
-    """Private local note collection; corrupt input is never silently overwritten."""
+    """Versioned, offline notebook data. Original list-format notes migrate without loss."""
     def __init__(self,path=None):
-        self.path=Path(path) if path is not None else PROFILE/"office-notes.json"
-        try: self.items=json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:self.items=[]
-        if not isinstance(self.items,list):raise ValueError("Die Notizdatei hat ein unbekanntes Format.")
-        seen=set()
-        for note in self.items:
-            if not isinstance(note,dict) or set(note)!={"id","title","body"} or not all(isinstance(v,str) for v in note.values()) or note["id"] in seen:
-                raise ValueError("Die Notizdatei ist beschädigt. Sie wurde nicht verändert.")
-            seen.add(note["id"])
-    def add(self):
-        note={"id":uuid.uuid4().hex,"title":"Neue Notiz","body":""}
-        self.items.insert(0,note)
-        return note
-    def get(self,key):return next((n for n in self.items if n["id"]==key),None)
-    def remove(self,key):self.items=[n for n in self.items if n["id"]!=key]
+        self.path=Path(path) if path is not None else PROFILE/'office-notes.json'
+        self.assets=self.path.parent/'office-note-attachments'
+        try:raw=json.loads(self.path.read_text(encoding='utf-8'))
+        except FileNotFoundError:raw=[]
+        if isinstance(raw,list):
+            book={'id':uuid.uuid4().hex,'name':'Mein Notizbuch'}
+            section={'id':uuid.uuid4().hex,'name':'Allgemein','book':book['id']}
+            self.books=[book];self.sections=[section];self.items=[]
+            for note in raw:
+                if not isinstance(note,dict) or set(note)!={'id','title','body'} or not all(isinstance(v,str) for v in note.values()):raise ValueError('Die bisherige Notizdatei ist beschädigt.')
+                self.items.append(dict(note,section=section['id'],styles=[],attachments=[]))
+        elif isinstance(raw,dict) and raw.get('schema')==2:
+            self.books=raw.get('books');self.sections=raw.get('sections');self.items=raw.get('notes')
+        else:raise ValueError('Unbekanntes Notizformat; die Datei wurde nicht verändert.')
+        self.validate()
+    def validate(self):
+        def unique(rows,keys):
+            if not isinstance(rows,list):raise ValueError('Ungültiges Notizbuch.')
+            ids=set()
+            for row in rows:
+                if not isinstance(row,dict) or set(row)!=set(keys) or not isinstance(row.get('id'),str) or not row['id'] or row['id'] in ids:raise ValueError('Ungültiger oder doppelter Eintrag.')
+                ids.add(row['id'])
+            return ids
+        books=unique(self.books,('id','name'));sections=unique(self.sections,('id','name','book'));unique(self.items,('id','title','body','section','styles','attachments'))
+        if not books or not sections or any(not isinstance(x['name'],str) for x in self.books+self.sections):raise ValueError('Ungültige Notizbuchstruktur.')
+        for b in self.books:
+            if not any(s['book']==b['id'] for s in self.sections):raise ValueError('Notizbuch ohne Abschnitt.')
+        for s in self.sections:
+            if s['book'] not in books:raise ValueError('Abschnitt ohne Notizbuch.')
+        for n in self.items:
+            if n['section'] not in sections or not isinstance(n['title'],str) or not isinstance(n['body'],str) or not isinstance(n['styles'],list) or not isinstance(n['attachments'],list):raise ValueError('Ungültige Notizseite.')
+            for span in n['styles']:
+                if not isinstance(span,list) or len(span)!=3 or span[0] not in NOTE_STYLES or type(span[1])!=int or type(span[2])!=int or not 0<=span[1]<span[2]<=len(n['body']):raise ValueError('Ungültige Textformatierung.')
+            for a in n['attachments']:
+                if not isinstance(a,dict) or set(a)!={'name','file'} or not isinstance(a['name'],str) or not isinstance(a['file'],str) or not re.fullmatch(r'[0-9a-f]{32}(?:\.[A-Za-z0-9]{1,10})?',a['file']):raise ValueError('Ungültiger Anhang.')
+    def data(self):return dict(schema=2,books=self.books,sections=self.sections,notes=self.items)
+    def get(self,key):return next((n for n in self.items if n['id']==key),None)
+    def section(self,key):return next((x for x in self.sections if x['id']==key),None)
+    def book(self,key):return next((x for x in self.books if x['id']==key),None)
+    def add_book(self,name):
+        b={'id':uuid.uuid4().hex,'name':name};self.books.append(b);self.add_section(b['id'],'Allgemein');return b
+    def add_section(self,book,name):
+        if not self.book(book):raise ValueError('Unbekanntes Notizbuch.')
+        x={'id':uuid.uuid4().hex,'book':book,'name':name};self.sections.append(x);return x
+    def add(self,section=None):
+        section=section or self.sections[0]['id']
+        if not self.section(section):raise ValueError('Unbekannter Abschnitt.')
+        n={'id':uuid.uuid4().hex,'title':'Neue Seite','body':'','section':section,'styles':[],'attachments':[]};self.items.insert(0,n);return n
+    def remove(self,key):self.items=[n for n in self.items if n['id']!=key]
     def save(self):
-        self.path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
-        store(self.path,json.dumps(self.items,ensure_ascii=False,indent=2)+"\n")
+        self.validate();self.path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+        store(self.path,json.dumps(self.data(),ensure_ascii=False,indent=2)+'\n')
+    def attach(self,note,path):
+        import shutil
+        path=Path(path)
+        if not path.is_file() or path.stat().st_size>50*1024*1024:raise ValueError('Bitte eine Datei bis 50 MB auswählen.')
+        ext=path.suffix if re.fullmatch(r'\.[A-Za-z0-9]{1,10}',path.suffix) else ''
+        name=uuid.uuid4().hex+ext;self.assets.mkdir(mode=0o700,parents=True,exist_ok=True)
+        target=self.assets/name
+        try:
+            with path.open('rb') as f,target.open('xb') as out:shutil.copyfileobj(f,out)
+            if target.stat().st_size>50*1024*1024:raise ValueError('Datei ist zu groß.')
+            target.chmod(0o600)
+        except (OSError,ValueError):target.unlink(missing_ok=True);raise
+        a={'name':path.name,'file':name};note['attachments'].append(a);return a
+    def backup(self,path):
+        import zipfile
+        self.validate();path=Path(path)
+        with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as t:tmp=Path(t.name)
+        try:
+            with zipfile.ZipFile(tmp,'w',zipfile.ZIP_DEFLATED) as z:
+                z.writestr('notebooks.json',json.dumps(self.data(),ensure_ascii=False,indent=2))
+                for name in sorted({a['file'] for n in self.items for a in n['attachments']}):
+                    asset=self.assets/name
+                    if not asset.is_file():raise ValueError('Ein Anhang fehlt: '+name)
+                    z.write(asset,'attachments/'+name)
+            os.replace(tmp,path)
+        finally:tmp.unlink(missing_ok=True)
+    def import_backup(self,path):
+        import zipfile, shutil
+        with zipfile.ZipFile(path) as z, tempfile.TemporaryDirectory() as h:
+            info=z.infolist()
+            if len(info)>10000 or sum(i.file_size for i in info)>500*1024*1024:raise ValueError('Sicherung ist zu groß.')
+            raw=z.read('notebooks.json');source=Path(h)/'notebooks.json';source.write_bytes(raw);other=NoteStore(source)
+            # Imported pages receive fresh identifiers; no existing data is replaced.
+            bookmap={};secmap={};created=[]
+            before=(self.books[:],self.sections[:],self.items[:])
+            try:
+                for b in other.books:
+                    new={'id':uuid.uuid4().hex,'name':b['name']+' (Import)'};self.books.append(new);bookmap[b['id']]=new['id']
+                for sec in other.sections:
+                    new=self.add_section(bookmap[sec['book']],sec['name']);secmap[sec['id']]=new['id']
+                for n in other.items:
+                    new=self.add(secmap[n['section']]);new.update(title=n['title'],body=n['body'],styles=n['styles'])
+                    for a in n['attachments']:
+                        item=z.getinfo('attachments/'+a['file'])
+                        if item.file_size>50*1024*1024:raise ValueError('Anhang zu groß.')
+                        scratch=Path(h)/a['file']
+                        with z.open(item) as f,scratch.open('wb') as out:shutil.copyfileobj(f,out)
+                        entry=self.attach(new,scratch);entry['name']=a['name'];created.append(self.assets/entry['file'])
+                self.save()
+            except Exception:
+                self.books,self.sections,self.items=before
+                for f in created:f.unlink(missing_ok=True)
+                raise
+    def export_html(self,note,path):
+        import html
+        text=note['body'];limits=sorted({0,len(text)}|{i for s in note['styles'] for i in s[1:]})
+        css={'bold':'font-weight:bold','italic':'font-style:italic','underline':'text-decoration:underline','strike':'text-decoration:line-through','heading':'font-size:1.45em;font-weight:bold','highlight':'background:#fff0a0'}
+        chunks=[]
+        for a,b in zip(limits,limits[1:]):
+            style=';'.join(css[k] for k,x,y in note['styles'] if x<=a and b<=y)
+            chunks.append('<span style="'+style+'">'+html.escape(text[a:b])+'</span>')
+        files=''.join('<li>'+html.escape(a['name'])+'</li>' for a in note['attachments'])
+        out='<!doctype html><meta charset="utf-8"><title>'+html.escape(note['title'])+'</title><style>body{font:16px system-ui;max-width:760px;margin:3rem auto;padding:1rem}article{white-space:pre-wrap;line-height:1.6}</style><h1>'+html.escape(note['title'])+'</h1><article>'+''.join(chunks)+'</article>'+('<h2>Anhänge (in der Notizbuchsicherung)</h2><ul>'+files+'</ul>' if files else '')
+        Path(path).write_text(out,encoding='utf-8')
 
 class NoteWindow(Gtk.Window):
     def __init__(self,notes):
-        super().__init__(title="EVMS Note")
-        self.notes=notes;self.selected=None;self.loading=False;self.pending=0;self.dirty=False
-        self.set_default_size(850,560);self.set_position(Gtk.WindowPosition.CENTER)
-        header=Gtk.HeaderBar(title="EVMS Note",subtitle="Lokales Notizbuch",show_close_button=True)
-        self.set_titlebar(header)
-        create=Gtk.Button(label="Neue Notiz");create.connect("clicked",self.add_note);header.pack_start(create)
-        save=Gtk.Button(label="Speichern");save.connect("clicked",lambda *_:self.flush());header.pack_end(save)
-        outer=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=0);self.add(outer)
+        super().__init__(title='EVMS Note');self.notes=notes;self.selected=None;self.loading=False;self.pending=0;self.dirty=False;self.undo=[];self.redo=[];self.in_action=False;self.action_recorded=False
+        self.set_default_size(1000,650);self.set_position(Gtk.WindowPosition.CENTER)
+        header=Gtk.HeaderBar(title='EVMS Note',subtitle='Deine Notizbücher · offline',show_close_button=True);self.set_titlebar(header)
+        def button(box,label,fn):
+            b=Gtk.Button(label=label);b.connect('clicked',fn);box.pack_start(b,False,False,0);return b
+        create=Gtk.Button(label='+ Seite');create.connect('clicked',self.add_note);header.pack_start(create)
+        save=Gtk.Button(label='Speichern');save.connect('clicked',lambda *_:self.flush());header.pack_end(save)
+        outer=Gtk.Box(orientation=Gtk.Orientation.VERTICAL);self.add(outer);top=Gtk.Box(spacing=6);top.set_border_width(7);outer.pack_start(top,False,False,0)
+        for label,cb in [('Sicherung',self.backup),('Sicherung importieren',self.import_backup),('Seite als HTML',self.export_note)]:button(top,label,cb)
         paned=Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL);outer.pack_start(paned,True,True,0)
-        side=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=8);side.set_border_width(12);side.set_size_request(230,-1);paned.pack1(side,False,False)
-        self.search=Gtk.SearchEntry();self.search.set_placeholder_text("Notizen suchen");side.pack_start(self.search,False,False,0)
-        self.rows=Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
-        self.rows.set_filter_func(self.matches);self.rows.connect("row-selected",self.choose)
-        scroll=Gtk.ScrolledWindow();scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC);scroll.add(self.rows);side.pack_start(scroll,True,True,0)
-        self.search.connect("search-changed",lambda *_:self.rows.invalidate_filter())
-        self.delete=Gtk.Button(label="Notiz löschen");self.delete.connect("clicked",self.delete_note);side.pack_end(self.delete,False,False,0)
-        edit=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=12);edit.set_border_width(18);paned.pack2(edit,True,True)
-        self.title_entry=Gtk.Entry(max_length=120,placeholder_text="Titel deiner Notiz");edit.pack_start(self.title_entry,False,False,0)
-        self.text_view=Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR,left_margin=12,right_margin=12,top_margin=12,bottom_margin=12)
-        self.buffer=self.text_view.get_buffer();text_scroll=Gtk.ScrolledWindow();text_scroll.add(self.text_view);edit.pack_start(text_scroll,True,True,0)
-        self.status=Gtk.Label(label="Nur auf diesem Rechner gespeichert",xalign=0);edit.pack_start(self.status,False,False,0)
-        self.title_entry.connect("changed",self.changed);self.buffer.connect("changed",self.changed)
-        self.connect("delete-event",self.close);self.connect("destroy",Gtk.main_quit)
-        self.reload(self.notes.items[0]["id"] if self.notes.items else None);self.show_all()
+        side=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=7);side.set_border_width(10);side.set_size_request(250,-1);paned.pack1(side,False,False)
+        for label,attr,add,rename in [('Notizbuch','book_combo',self.new_book,lambda *_:self.rename_level('book')),('Abschnitt','section_combo',self.new_section,lambda *_:self.rename_level('section'))]:
+            side.pack_start(Gtk.Label(label=label,xalign=0),False,False,0);line=Gtk.Box(spacing=4);side.pack_start(line,False,False,0);combo=Gtk.ComboBoxText();setattr(self,attr,combo);line.pack_start(combo,True,True,0);button(line,'+',add);button(line,'✎',rename);button(line,'−',lambda _,k=attr:self.remove_level(k))
+        self.book_combo.connect('changed',self.book_changed);self.section_combo.connect('changed',self.section_changed)
+        self.search=Gtk.SearchEntry();self.search.set_placeholder_text('Alle Seiten durchsuchen');side.pack_start(self.search,False,False,0)
+        self.rows=Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE);self.rows.set_filter_func(self.matches);self.rows.connect('row-selected',self.choose)
+        scroll=Gtk.ScrolledWindow();scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC);scroll.add(self.rows);side.pack_start(scroll,True,True,0);self.search.connect('search-changed',lambda *_:self.rows.invalidate_filter())
+        bottom=Gtk.Box(spacing=4);side.pack_end(bottom,False,False,0);self.delete=button(bottom,'Löschen',self.delete_note);self.move=button(bottom,'Verschieben',self.move_note)
+        edit=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=8);edit.set_border_width(12);paned.pack2(edit,True,True)
+        self.title_entry=Gtk.Entry(max_length=120,placeholder_text='Seitentitel');edit.pack_start(self.title_entry,False,False,0)
+        tools=Gtk.Box(spacing=4);edit.pack_start(tools,False,False,0);self.edit_buttons=[]
+        for label,tag in [('Fett','bold'),('Kursiv','italic'),('U','underline'),('S̶','strike'),('H1','heading'),('Marker','highlight')]:self.edit_buttons.append(button(tools,label,lambda _,k=tag:self.format(k)))
+        self.edit_buttons.append(button(tools,'↶',lambda *_:self.history(False)));self.edit_buttons.append(button(tools,'↷',lambda *_:self.history(True)))
+        tools2=Gtk.Box(spacing=4);edit.pack_start(tools2,False,False,0)
+        for label,cb in [('• Liste',lambda *_:self.line_prefix('• ')),('☐ Aufgabe',lambda *_:self.line_prefix('☐ ')),('Tabelle',self.table),('Datei/Bild',self.add_attachment),('Zeichnen',self.draw_note)]:self.edit_buttons.append(button(tools2,label,cb))
+        self.text_view=Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR,left_margin=12,right_margin=12,top_margin=12,bottom_margin=12);self.buffer=self.text_view.get_buffer()
+        for name,properties in NOTE_STYLES.items():self.buffer.create_tag(name,**properties)
+        text_scroll=Gtk.ScrolledWindow();text_scroll.add(self.text_view);edit.pack_start(text_scroll,True,True,0)
+        self.attachments=Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE);self.attachments.connect('row-activated',self.open_attachment);self.attachments.connect('row-selected',self.preview_attachment)
+        exp=Gtk.Expander(label='Anhänge und Zeichnungen');box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=4);exp.add(box);filescroll=Gtk.ScrolledWindow();filescroll.set_min_content_height(65);filescroll.set_max_content_height(115);filescroll.add(self.attachments);box.pack_start(filescroll,True,True,0);self.attachment_preview=Gtk.Image();box.pack_start(self.attachment_preview,False,False,0)
+        filebar=Gtk.Box(spacing=4);box.pack_start(filebar,False,False,0);button(filebar,'Öffnen',lambda *_:self.open_attachment(None,self.attachments.get_selected_row()));button(filebar,'Entfernen',self.remove_attachment);edit.pack_start(exp,False,False,0);self.attach_expander=exp
+        self.status=Gtk.Label(label='Nur auf diesem Rechner gespeichert',xalign=0);edit.pack_start(self.status,False,False,0)
+        self.title_entry.connect('changed',self.changed);self.buffer.connect('changed',self.changed);self.buffer.connect('begin-user-action',self.begin_action);self.buffer.connect('end-user-action',self.end_action);self.connect('delete-event',self.close);self.connect('destroy',Gtk.main_quit)
+        first=self.notes.items[0] if self.notes.items else None;sec=self.notes.section(first['section']) if first else self.notes.sections[0];self.set_scope(sec['book'],sec['id']);self.reload(first['id'] if first else None);self.show_all()
+    def message(self,text,question=False):
+        m=Gtk.MessageDialog(transient_for=self,modal=True,message_type=Gtk.MessageType.QUESTION if question else Gtk.MessageType.INFO,buttons=Gtk.ButtonsType.YES_NO if question else Gtk.ButtonsType.OK,text=str(text));m.set_default_response(Gtk.ResponseType.NO if question else Gtk.ResponseType.OK);answer=m.run();m.destroy();return answer==Gtk.ResponseType.YES
+    def prompt(self,title,initial=''):
+        d=Gtk.Dialog(title=title,transient_for=self,modal=True);d.add_buttons('Abbrechen',Gtk.ResponseType.CANCEL,'OK',Gtk.ResponseType.OK);e=Gtk.Entry(max_length=80,text=initial,activates_default=True);d.get_content_area().pack_start(e,True,True,12);d.set_default_response(Gtk.ResponseType.OK);d.show_all();value=e.get_text().strip() if d.run()==Gtk.ResponseType.OK else '';d.destroy();return value
+    def set_scope(self,book=None,section=None):
+        self.loading=True;book=book or self.notes.books[0]['id'];self.book_combo.remove_all()
+        for b in self.notes.books:self.book_combo.append(b['id'],b['name'])
+        self.book_combo.set_active_id(book);self.section_combo.remove_all();secs=[s for s in self.notes.sections if s['book']==book]
+        for s in secs:self.section_combo.append(s['id'],s['name'])
+        self.section_combo.set_active_id(section or secs[0]['id']);self.loading=False
+    def book_changed(self,*_):
+        if self.loading or not self.flush():return
+        self.set_scope(self.book_combo.get_active_id());self.scope_reload()
+    def section_changed(self,*_):
+        if not self.loading and self.flush():self.scope_reload()
+    def scope_reload(self):
+        self.search.set_text('');key=next((n['id'] for n in self.notes.items if n['section']==self.section_combo.get_active_id()),None);self.reload(key)
+    def new_book(self,*_):
+        name=self.prompt('Neues Notizbuch')
+        if not name or not self.flush():return
+        b=self.notes.add_book(name);self.dirty=True;self.set_scope(b['id']);self.scope_reload();self.flush()
+    def new_section(self,*_):
+        name=self.prompt('Neuer Abschnitt')
+        if not name or not self.flush():return
+        b=self.book_combo.get_active_id();s=self.notes.add_section(b,name);self.dirty=True;self.set_scope(b,s['id']);self.scope_reload();self.flush()
+    def rename_level(self,kind):
+        book=self.book_combo.get_active_id();sec=self.section_combo.get_active_id();item=self.notes.book(book) if kind=='book' else self.notes.section(sec);name=self.prompt('Umbenennen',item['name'])
+        if name and self.flush():item['name']=name;self.dirty=True;self.set_scope(book,sec);self.reload(self.selected);self.flush()
+    def remove_level(self,kind):
+        if not self.flush():return
+        book=self.book_combo.get_active_id();sec=self.section_combo.get_active_id()
+        if kind=='book_combo':
+            ids={s['id'] for s in self.notes.sections if s['book']==book}
+            if len(self.notes.books)<=1 or any(n['section'] in ids for n in self.notes.items):self.message('Nur leere zusätzliche Notizbücher können gelöscht werden. Verschiebe oder lösche zuerst ihre Seiten.');return
+            if not self.message('Leeres Notizbuch löschen?',True):return
+            self.notes.books=[b for b in self.notes.books if b['id']!=book];self.notes.sections=[s for s in self.notes.sections if s['book']!=book];self.set_scope()
+        else:
+            if len([s for s in self.notes.sections if s['book']==book])<=1 or any(n['section']==sec for n in self.notes.items):self.message('Nur leere zusätzliche Abschnitte können gelöscht werden.');return
+            if not self.message('Leeren Abschnitt löschen?',True):return
+            self.notes.sections=[s for s in self.notes.sections if s['id']!=sec];self.set_scope(book)
+        self.dirty=True;self.scope_reload();self.flush()
     def matches(self,row):
-        query=self.search.get_text().casefold();note=self.notes.get(row.note_id)
-        return not query or bool(note and query in (note["title"]+" "+note["body"]).casefold())
+        q=self.search.get_text().casefold();n=self.notes.get(row.note_id)
+        if not n:return False
+        return q in (n['title']+' '+n['body']).casefold() if q else n['section']==self.section_combo.get_active_id()
     def reload(self,key=None):
         self.loading=True
         for row in self.rows.get_children():self.rows.remove(row)
         chosen=None
-        for note in self.notes.items:
-            row=Gtk.ListBoxRow();row.note_id=note["id"]
-            row.text=Gtk.Label(label=note["title"] or "Ohne Titel",xalign=0);row.text.set_ellipsize(Pango.EllipsizeMode.END);row.text.set_margin_top(10);row.text.set_margin_bottom(10);row.text.set_margin_start(10);row.text.set_margin_end(10)
-            row.add(row.text);self.rows.add(row)
+        for n in self.notes.items:
+            row=Gtk.ListBoxRow();row.note_id=n['id'];row.text=Gtk.Label(label=n['title'] or 'Ohne Titel',xalign=0);row.text.set_ellipsize(Pango.EllipsizeMode.END);row.text.set_margin_top(9);row.text.set_margin_bottom(9);row.text.set_margin_start(9);row.add(row.text);self.rows.add(row)
             if row.note_id==key:chosen=row
-        self.rows.show_all();self.rows.invalidate_filter();self.rows.select_row(chosen)
-        self.loading=False;self.show_note(key)
-    def show_note(self,key):
-        note=self.notes.get(key);self.loading=True;self.selected=key if note else None
-        self.title_entry.set_text(note["title"] if note else "");self.buffer.set_text(note["body"] if note else "")
-        for w in (self.title_entry,self.text_view,self.delete):w.set_sensitive(note is not None)
-        self.loading=False
+        self.rows.show_all();self.rows.invalidate_filter();self.rows.select_row(chosen);self.loading=False;self.show_note(key)
+    def show_note(self,key,keep_history=False):
+        n=self.notes.get(key);self.loading=True;self.selected=key if n else None;self.title_entry.set_text(n['title'] if n else '');self.buffer.set_text(n['body'] if n else '')
+        if n:
+            for tag,a,b in n['styles']:self.buffer.apply_tag_by_name(tag,self.buffer.get_iter_at_offset(a),self.buffer.get_iter_at_offset(b))
+        for w in [self.title_entry,self.text_view,self.delete,self.move]+self.edit_buttons:w.set_sensitive(n is not None)
+        if not keep_history:self.undo=[];self.redo=[]
+        self.loading=False;self.refresh_attachments()
     def choose(self,_,row):
         if self.loading or row is None:return
-        if not self.flush():
-            self.loading=True
-            previous=next((x for x in self.rows.get_children() if x.note_id==self.selected),None)
-            self.rows.select_row(previous);self.loading=False
-            return
-        self.show_note(row.note_id)
+        if not self.flush():return
+        n=self.notes.get(row.note_id);sec=self.notes.section(n['section']);self.set_scope(sec['book'],sec['id']);self.show_note(n['id'])
+    def styles(self):
+        spans=[]
+        for name in NOTE_STYLES:
+            tag=self.buffer.get_tag_table().lookup(name);it=self.buffer.get_start_iter();start=it.get_offset() if it.has_tag(tag) else None
+            while it.forward_to_tag_toggle(tag):
+                pos=it.get_offset()
+                if start is not None:
+                    if start<pos:spans.append([name,start,pos])
+                    start=None
+                elif it.has_tag(tag):start=pos
+            if start is not None and start<self.buffer.get_char_count():spans.append([name,start,self.buffer.get_char_count()])
+        return spans
+    def snapshot(self,n):return (n['title'],n['body'],[a[:] for a in n['styles']])
+    def begin_action(self,*_):self.in_action=True;self.action_recorded=False
+    def end_action(self,*_):self.in_action=False;self.action_recorded=False
     def changed(self,*_):
         if self.loading or not self.selected:return
-        note=self.notes.get(self.selected)
-        note["title"]=self.title_entry.get_text();note["body"]=self.buffer.get_text(self.buffer.get_start_iter(),self.buffer.get_end_iter(),True)
+        n=self.notes.get(self.selected);old=self.snapshot(n);new=(self.title_entry.get_text(),self.buffer.get_text(self.buffer.get_start_iter(),self.buffer.get_end_iter(),True),self.styles())
+        if old==new:return
+        if not self.in_action or not self.action_recorded:
+            self.undo.append(old);self.undo=self.undo[-80:];self.action_recorded=True
+        self.redo=[];n['title'],n['body'],n['styles']=new
         for row in self.rows.get_children():
-            if row.note_id==self.selected:row.text.set_text(note["title"] or "Ohne Titel");break
-        self.dirty=True;self.status.set_text("Speichere …")
+            if row.note_id==self.selected:row.text.set_text(n['title'] or 'Ohne Titel');break
+        self.mark()
+    def history(self,redo):
+        n=self.notes.get(self.selected);source=self.redo if redo else self.undo;dest=self.undo if redo else self.redo
+        if not n or not source:return
+        dest.append(self.snapshot(n));n['title'],n['body'],n['styles']=source.pop();self.show_note(n['id'],True)
+        for row in self.rows.get_children():
+            if row.note_id==self.selected:row.text.set_text(n['title'] or 'Ohne Titel');break
+        self.mark()
+    def mark(self):
+        self.dirty=True;self.status.set_text('Speichere …')
         if self.pending:GLib.source_remove(self.pending)
         self.pending=GLib.timeout_add(450,self.autosave)
+    def format(self,name):
+        bounds=self.buffer.get_selection_bounds()
+        if not bounds:self.status.set_text('Bitte den zu formatierenden Text markieren.');return
+        a,b=bounds;tag=self.buffer.get_tag_table().lookup(name)
+        if a.has_tag(tag):self.buffer.remove_tag(tag,a,b)
+        else:self.buffer.apply_tag(tag,a,b)
+        self.changed();self.text_view.grab_focus()
+    def line_prefix(self,prefix):
+        a=self.buffer.get_iter_at_mark(self.buffer.get_insert());a.set_line_offset(0);b=a.copy();b.forward_chars(min(2,self.buffer.get_char_count()-a.get_offset()));current=self.buffer.get_text(a,b,True)
+        if prefix=='☐ ' and current in ('☐ ','☑ '):
+            self.buffer.begin_user_action();self.buffer.delete(a,b);self.buffer.insert(a,'☑ ' if current=='☐ ' else '☐ ');self.buffer.end_user_action()
+        else:self.buffer.insert(a,prefix)
+        self.text_view.grab_focus()
+    def table(self,*_):
+        d=Gtk.Dialog(title='Tabelle einfügen',transient_for=self,modal=True);d.add_buttons('Abbrechen',Gtk.ResponseType.CANCEL,'Einfügen',Gtk.ResponseType.OK);box=d.get_content_area();line=Gtk.Box(spacing=8);box.pack_start(line,True,True,10);line.pack_start(Gtk.Label(label='Zeilen'),False,False,0);rows=Gtk.SpinButton.new_with_range(1,15,1);rows.set_value(3);line.pack_start(rows,False,False,0);line.pack_start(Gtk.Label(label='Spalten'),False,False,0);cols=Gtk.SpinButton.new_with_range(1,8,1);cols.set_value(3);line.pack_start(cols,False,False,0);d.show_all();answer=d.run();r=rows.get_value_as_int();k=cols.get_value_as_int();d.destroy()
+        if answer==Gtk.ResponseType.OK:self.buffer.insert_at_cursor('\n'+' | '.join('Spalte '+str(i+1) for i in range(k))+'\n'+' | '.join('---' for _ in range(k))+'\n'+('\n'.join(' | '.join('…' for _ in range(k)) for _ in range(r)))+'\n')
     def autosave(self):self.pending=0;self.flush();return False
     def flush(self):
         if self.pending:GLib.source_remove(self.pending);self.pending=0
         if not self.dirty:return True
         try:self.notes.save()
-        except OSError as err:self.status.set_text("Speichern fehlgeschlagen: "+str(err));return False
-        self.dirty=False;self.status.set_text("Lokal gespeichert · "+time.strftime("%H:%M"));return True
+        except (OSError,ValueError) as err:self.status.set_text('Speichern fehlgeschlagen: '+str(err));return False
+        self.dirty=False;self.status.set_text('Lokal gespeichert · '+time.strftime('%H:%M'));return True
     def add_note(self,*_):
         if not self.flush():return
-        self.search.set_text("");n=self.notes.add();self.dirty=True;self.reload(n["id"]);self.flush();self.title_entry.grab_focus();self.title_entry.select_region(0,-1)
+        self.search.set_text('');n=self.notes.add(self.section_combo.get_active_id());self.dirty=True;self.reload(n['id']);self.flush();self.title_entry.grab_focus();self.title_entry.select_region(0,-1)
     def delete_note(self,*_):
-        if not self.selected or not self.flush():return
-        msg=Gtk.MessageDialog(transient_for=self,modal=True,message_type=Gtk.MessageType.QUESTION,buttons=Gtk.ButtonsType.YES_NO,text="Diese Notiz endgültig löschen?")
-        msg.set_default_response(Gtk.ResponseType.NO);answer=msg.run();msg.destroy()
-        if answer!=Gtk.ResponseType.YES:return
+        if not self.selected or not self.flush() or not self.message('Diese Seite endgültig löschen?',True):return
         before=self.notes.items;key=self.selected;self.notes.remove(key);self.dirty=True
         if not self.flush():self.notes.items=before;self.dirty=False;return
-        self.reload(self.notes.items[0]["id"] if self.notes.items else None)
+        self.scope_reload()
+    def move_note(self,*_):
+        n=self.notes.get(self.selected)
+        if not n or not self.flush():return
+        d=Gtk.Dialog(title='Seite verschieben',transient_for=self,modal=True);d.add_buttons('Abbrechen',Gtk.ResponseType.CANCEL,'Verschieben',Gtk.ResponseType.OK);combo=Gtk.ComboBoxText()
+        for sec in self.notes.sections:combo.append(sec['id'],self.notes.book(sec['book'])['name']+' / '+sec['name'])
+        combo.set_active_id(n['section']);d.get_content_area().pack_start(combo,True,True,12);d.show_all();answer=d.run();key=combo.get_active_id();d.destroy()
+        if answer==Gtk.ResponseType.OK and key:n['section']=key;self.dirty=True;self.flush();sec=self.notes.section(key);self.set_scope(sec['book'],key);self.reload(n['id'])
+    def pick(self,title,save=False,ext=None,name=None):
+        d=Gtk.FileChooserDialog(title=title,transient_for=self,action=Gtk.FileChooserAction.SAVE if save else Gtk.FileChooserAction.OPEN);d.add_buttons('Abbrechen',Gtk.ResponseType.CANCEL,'Speichern' if save else 'Öffnen',Gtk.ResponseType.OK);d.set_local_only(True)
+        if ext:
+            f=Gtk.FileFilter();f.add_pattern('*.'+ext);f.set_name(ext.upper());d.add_filter(f)
+        if save:d.set_do_overwrite_confirmation(True);d.set_current_name(name or 'EVMS-Note.'+ext)
+        p=d.get_filename() if d.run()==Gtk.ResponseType.OK else None;d.destroy();return Path(p) if p else None
+    def refresh_attachments(self):
+        for row in self.attachments.get_children():self.attachments.remove(row)
+        n=self.notes.get(self.selected)
+        for a in n['attachments'] if n else []:
+            row=Gtk.ListBoxRow();row.asset=a;row.add(Gtk.Label(label=a['name'],xalign=0));self.attachments.add(row)
+        self.attachments.show_all()
+    def add_attachment(self,*_):
+        p=self.pick('Datei oder Bild anhängen')
+        if p:self.attach_path(p)
+    def attach_path(self,p):
+        n=self.notes.get(self.selected)
+        if not n:return
+        try:self.notes.attach(n,p);self.mark();self.flush();self.refresh_attachments();self.attach_expander.set_expanded(True)
+        except (OSError,ValueError) as err:self.message(str(err))
+    def preview_attachment(self,_,row):
+        if not hasattr(self,'attachment_preview'):return
+        self.attachment_preview.clear()
+        if not row:return
+        p=self.notes.assets/row.asset['file']
+        if p.suffix.lower() not in ('.png','.jpg','.jpeg','.gif','.webp','.bmp'):return
+        try:self.attachment_preview.set_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(str(p),260,140,True))
+        except (OSError,GLib.Error):pass
+    def open_attachment(self,_,row):
+        if row:
+            try:sp.Popen(['xdg-open',str(self.notes.assets/row.asset['file'])])
+            except OSError as err:self.message(str(err))
+    def remove_attachment(self,*_):
+        n=self.notes.get(self.selected);row=self.attachments.get_selected_row()
+        if n and row and self.message('Anhang aus der Seite entfernen?',True):n['attachments'].remove(row.asset);self.mark();self.flush();self.refresh_attachments()
+    def draw_note(self,*_):
+        if not self.selected:return
+        d=Gtk.Dialog(title='Freihandzeichnung',transient_for=self,modal=True);d.add_buttons('Abbrechen',Gtk.ResponseType.CANCEL,'Als Zeichnung anhängen',Gtk.ResponseType.OK);box=d.get_content_area();canvas=Gtk.DrawingArea();canvas.set_size_request(620,380);box.pack_start(canvas,True,True,8);strokes=[];drawing=[False]
+        def paint(_,ctx):
+            ctx.set_source_rgb(1,1,1);ctx.paint();ctx.set_source_rgb(.19,.12,.3);ctx.set_line_width(3);ctx.set_line_cap(cairo.LINE_CAP_ROUND);ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+            for points in strokes:
+                if points:
+                    ctx.move_to(*points[0]);ctx.line_to(points[0][0]+.01,points[0][1])
+                    for xy in points[1:]:ctx.line_to(*xy)
+                    ctx.stroke()
+            return True
+        def start(_,e):
+            if e.button==1:strokes.append([(e.x,e.y)]);drawing[0]=True;canvas.queue_draw()
+            return True
+        def motion(_,e):
+            if drawing[0]:strokes[-1].append((e.x,e.y));canvas.queue_draw()
+            return True
+        def stop(*_):drawing[0]=False;return True
+        canvas.add_events(Gdk.EventMask.BUTTON_PRESS_MASK|Gdk.EventMask.BUTTON_RELEASE_MASK|Gdk.EventMask.POINTER_MOTION_MASK);canvas.connect('draw',paint);canvas.connect('button-press-event',start);canvas.connect('motion-notify-event',motion);canvas.connect('button-release-event',stop)
+        clear=Gtk.Button(label='Leeren');clear.connect('clicked',lambda *_:(strokes.clear(),canvas.queue_draw()));box.pack_start(clear,False,False,0);d.show_all();answer=d.run()
+        if answer==Gtk.ResponseType.OK and strokes:
+            im=cairo.ImageSurface(cairo.FORMAT_ARGB32,canvas.get_allocated_width(),canvas.get_allocated_height());paint(canvas,cairo.Context(im))
+            with tempfile.TemporaryDirectory() as h:
+                p=Path(h)/'Zeichnung.png';im.write_to_png(str(p));self.attach_path(p)
+        d.destroy()
+    def backup(self,*_):
+        if not self.flush():return
+        p=self.pick('Notizbuch sichern',True,'zip','EVMS-Note-Sicherung.zip')
+        if p:
+            try:self.notes.backup(p);self.status.set_text('Sicherung gespeichert')
+            except (OSError,ValueError) as err:self.message(str(err))
+    def import_backup(self,*_):
+        if not self.flush():return
+        p=self.pick('Notizbuch-Sicherung importieren',False,'zip')
+        if p:
+            try:self.notes.import_backup(p);self.set_scope();self.scope_reload();self.status.set_text('Notizbücher als Kopien importiert')
+            except Exception as err:self.message('Import fehlgeschlagen: '+str(err))
+    def export_note(self,*_):
+        n=self.notes.get(self.selected)
+        if not n or not self.flush():return
+        p=self.pick('Seite als HTML exportieren',True,'html','EVMS-Note.html')
+        if p:
+            try:self.notes.export_html(n,p);self.status.set_text('Seite exportiert · im Browser druckbar')
+            except OSError as err:self.message(str(err))
     def close(self,*_):return not self.flush()
 
 def open_notes():
@@ -746,6 +1025,11 @@ if __name__=="__main__":
     elif sys.argv[1:] in (["--widgets"],["--widgets","--refresh"]):
         if active(): widgets()
     elif sys.argv[1:]==["--office-notes"]:open_notes()
+    elif len(sys.argv)==3 and sys.argv[1]=="--office-launch" and sys.argv[2] in {a[0] for a in surface.OFFICE_APPS}:
+        if sys.argv[2]=="note":open_notes()
+        elif surface.office_command():surface.office_launch(sys.argv[2])
+        else:
+            center=Center();center.tabs.set_current_page(center.office_index);center.dialog("ONLYOFFICE ist noch nicht installiert. Lade das offizielle Linux-DEB herunter und installiere es über die Office-Seite.");Gtk.main()
     elif len(sys.argv)==1 or sys.argv[1:] in (["--widgets-page"],["--office-page"]):
         center=Center()
         if active() and sys.argv[1:]==["--widgets-page"]:center.tabs.set_current_page(1)

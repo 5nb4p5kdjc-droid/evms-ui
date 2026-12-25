@@ -483,7 +483,6 @@ def office_icon(kind,size=96):
         c.stroke()
     buf=io.BytesIO();surf.write_to_png(buf);return buf.getvalue()
 def office_shortcuts(on_desktop=False):
-    cmd=office_command()
     icon_dir=P/'office-icons'
     icon_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
     menu_dir=Path(GLib.get_user_data_dir())/'applications'
@@ -501,8 +500,7 @@ def office_shortcuts(on_desktop=False):
         return True
     count=0
     for kind,name,desc,flag,_ in OFFICE_APPS:
-        if kind!='note' and not cmd:continue
-        command=office_args(kind)
+        command=['/usr/bin/evms-center','--office-notes'] if kind=='note' else ['/usr/bin/evms-center','--office-launch',kind]
         asset=icon_dir/(kind+'.png')
         create(asset,office_icon(kind),0o644)
         icon_value=str(asset).replace('\\','\\\\').replace('\n','\\n').replace('\r','\\r').replace('\t','\\t')
@@ -663,8 +661,7 @@ class Dock:
     def press(self,w,e):
         if e.button==3:
             actions=[('EVMS-Zentrale',settings),('Alle Anwendungen',lambda:sp.Popen(['xfce4-appfinder'])),('EVMS Office',office_menu)]
-            ready=bool(office_command())
-            actions.extend((name,lambda k=kind:office_launch(k)) for kind,name,*_ in OFFICE_APPS if kind=='note' or ready)
+            actions.extend((name,lambda k=kind:sp.Popen(['/usr/bin/evms-center','--office-launch',k])) for kind,name,*_ in OFFICE_APPS)
             actions.extend(((t.get_name() or 'Fenster')[:55],lambda t=t:self.activate(t)) for t in self.tasks)
             actions.append(('Abmelden oder ausschalten',lambda:sp.Popen(['xfce4-session-logout'])))
             popup(e,actions)
