@@ -749,7 +749,15 @@ def office_shortcuts(on_desktop=False):
             count+=create(target/('evms-office-'+kind+'.desktop'),data,0o755 if target!=menu_dir else 0o644)
     return count
 def panel_cmd(start):
-    sp.Popen(['xfce4-panel']+([] if start else ['--quit']),stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+    # Replacing/restarting EVMS can leave the native panel intentionally absent.
+    # D-Bus handles a missing owner without opening an Xfce error dialog.
+    if not start:
+        return glass.panel_terminate(False)
+    if glass.panel_running() is not False:return False
+    try:
+        sp.Popen(['xfce4-panel'],stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+        return True
+    except OSError:return False
 def dockdesign():
     try:return channel.validate(channel.read(channel.LAST,{}))['values'].get('dock',{})
     except channel.NETFAIL:return {}
@@ -765,6 +773,7 @@ class Dock:
         self.win=w=newwin(True)
         w.set_title('EVMS Dock')
         self.ready=self.running=False
+        self.native_requested=False
         self.items=[]
         self.ids=[]
         self.targets=[]
@@ -791,11 +800,13 @@ class Dock:
     def update(self,d,rs):
         r=primary(rs,d.get('side'))
         if not enabled(d,'dock') or not self.win.get_screen().is_composited():
-            if self.running:panel_cmd(True)
+            if self.running or not self.native_requested:panel_cmd(True)
+            self.native_requested=True
             self.win.hide()
             self.running=False
             self.shape=None
             return
+        self.native_requested=False
         a,b,W,H=r
         design=dockdesign()
         self.gap=design.get('gap',16)

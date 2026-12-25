@@ -34,6 +34,7 @@ jobs:
           xvfb-run -a /usr/bin/python3 -IB tests/test_ui.py
           /usr/bin/python3 -IB tests/test_software.py --signed-fixture
           /usr/bin/python3 -IB tests/test_system.py --signed-fixture
+          dbus-run-session -- /usr/bin/python3 -IB tests/test_panel.py --live-bus
           systemd-analyze verify "$GITHUB_WORKSPACE/system/usr/lib/systemd/system/evms-system-automation.timer"
           cd "$RUNNER_TEMP/archive"
           dpkg-deb --info evms-ui_*.deb

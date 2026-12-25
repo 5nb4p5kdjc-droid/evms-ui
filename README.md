@@ -76,3 +76,7 @@ Die UI bietet dieselben Aktionen mit Administratorbestätigung an.
 Das Entfernen von `evms-system-automation` beendet die Automatik,
 nicht das installierte Office-Paket. Debian-Sicherheitsupdates und Treiber
 bleiben separat in der Systemverwaltung.
+
+## Dock-Stabilität (EVMS UI 2.3.8)
+
+Beim Wechsel zur EVMS-Leiste und beim Live-Update wird die Xfce-Leiste über ihren Sitzungs-D-Bus beendet. Eine bereits beendete oder gleichzeitig verschwindende Leiste wird ohne Popup behandelt; beim Abschalten des EVMS-Docks wird die native Leiste nur bei fehlendem D-Bus-Namen gestartet. Die Systemautomation bleibt unverändert.

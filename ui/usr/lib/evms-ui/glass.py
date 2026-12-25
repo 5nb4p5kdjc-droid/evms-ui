@@ -5,7 +5,7 @@ from pathlib import Path
 import cairo, gi
 gi.require_version("Gtk","3.0")
 gi.require_version("Gdk","3.0")
-from gi.repository import Gtk, Gdk, GLib
+from gi.repository import Gtk, Gdk, GLib, Gio
 
 PROFILE = Path.home()/".config/evms-desktop"
 ROOT = PROFILE/"glass-dock"
@@ -29,8 +29,29 @@ def prop(key,value=None):
     if value is not None: cmd+=["-s",str(value)]
     return subprocess.check_output(cmd,text=True,stderr=subprocess.STDOUT,timeout=5).strip()
 
+PANEL_NAME="org.xfce.Panel"
+def panel_running():
+    """True/False for a reachable session bus; None if it is unavailable."""
+    try:
+        bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
+        return bus.call_sync("org.freedesktop.DBus","/org/freedesktop/DBus","org.freedesktop.DBus","NameHasOwner",
+            GLib.Variant("(s)",(PANEL_NAME,)),GLib.VariantType.new("(b)"),Gio.DBusCallFlags.NONE,1200,None).unpack()[0]
+    except GLib.Error:return None
+
+def panel_terminate(restart=False):
+    """No graphical xfce4-panel --quit/--restart command: a missing panel is normal."""
+    try:
+        bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
+        bus.call_sync(PANEL_NAME,"/org/xfce/Panel",PANEL_NAME,"Terminate",
+            GLib.Variant("(b)",(bool(restart),)),None,Gio.DBusCallFlags.NO_AUTO_START,1200,None)
+        return True
+    except GLib.Error:
+        # The panel may already be stopped, especially during a live EVMS update.
+        # It can also disappear between the ownership check and this call.
+        return False
+
 def restart():
-    subprocess.run(["xfce4-panel","--restart"],check=True,timeout=8)
+    panel_terminate(True)
     
 def check():
     if os.getuid()==0 or os.getenv("EVMS_SESSION")!="1" or os.getenv("XDG_CONFIG_HOME")!=str(PROFILE):
@@ -175,4 +196,5 @@ def change(gap,tone,zoom,confirm):
     if keep and not gap: BACKUP.unlink(missing_ok=True)
     if not keep and START not in old["css"]: BACKUP.unlink(missing_ok=True)
     return keep
+
 
