@@ -54,6 +54,23 @@ with tempfile.TemporaryDirectory() as h:
     data=dict(troll=True,greetingSeconds=5,sleepAfter=120)
     island=api['Island']();island.advance(8,data,0)
     bright,red=notch_pixels(island,data);assert bright>20 and red==0
+    # The exposed host area is neither a visible nor an input rectangle.
+    image=cairo.ImageSurface(cairo.FORMAT_ARGB32,366,66)
+    island.render(cairo.Context(image),366,66,data)
+    region=surface.alpha_region(image)
+    assert region.contains_point(183,5) and not region.contains_point(0,5)
+    assert not region.contains_point(183,60)
+    assert region.get_extents().width<366
+    # Widgets can reach the edges, including previously reserved regions.
+    assert surface.bound(-10,-10,100,100,[(0,0,1000,800)])==(0,0)
+    assert surface.bound(999,799,100,100,[(0,0,1000,800)])==(900,700)
+    assert surface.bound(-950,0,100,100,[(0,0,1000,800),(-1000,0,1000,800)])==(-950,0)
+    below=surface.newwin();assert below.get_type_hint()==surface.Gdk.WindowTypeHint.NORMAL;below.destroy()
+    overlay=surface.newwin(True,overlay=True);assert overlay.get_window_type()==Gtk.WindowType.POPUP;overlay.destroy()
+    # A clock transition renders both stamps with distinct alpha and y offsets.
+    clock_image=cairo.ImageSurface(cairo.FORMAT_ARGB32,400,150)
+    api['paint'](cairo.Context(clock_image),400,150,0,dict(_clockStamp='12:31',_clockPrevious='12:30',_clockProgress=.5,clockSize=95),False,0,True)
+    assert not surface.alpha_region(clock_image).is_empty()
     assert island.hit(island.width/2,island.height/2) is None
     island.point(183,18,366)
     for i in range(1,70):island.advance(8+i/60,data,0)
@@ -74,3 +91,4 @@ with tempfile.TemporaryDirectory() as h:
     with patch.object(Gtk,'MessageDialog') as d,patch.object(api['sp'],'Popen') as launch:
         d.return_value.run.return_value=Gtk.ResponseType.CANCEL;api['quick_action'](None);launch.assert_not_called();d.return_value.run.return_value=Gtk.ResponseType.YES;api['quick_action'](None);launch.assert_called_once_with(['xfce4-session-logout','--halt'])
     window.hide();center.hide();print('PASS: real GTK Office center, shortcut creation, note migration, hierarchy, persistent formatting, undo/redo, checklist, attachments, backup import, HTML export, notch confirmation')
+

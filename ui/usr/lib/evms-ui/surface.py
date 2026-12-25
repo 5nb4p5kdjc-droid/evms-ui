@@ -44,7 +44,7 @@ def bound(x,y,w,h,rs):
         a,b,W,H=r
         return (x+w/2-clamp(x+w/2,a,a+W))**2+(y+h/2-clamp(y+h/2,b,b+H))**2
     a,b,W,H=min(rs,key=dist)
-    return int(clamp(x,a,a+W-w)),int(clamp(y,b+42,b+H-h-88))
+    return int(clamp(x,a,a+max(0,W-w))),int(clamp(y,b,b+max(0,H-h)))
 def position(key,d,w,h,rs,top):
     r=primary(rs,d.get('side'))
     a,b,W,H=r
@@ -145,8 +145,9 @@ def fresh(c):
     c.set_operator(cairo.OPERATOR_CLEAR)
     c.paint()
     c.set_operator(cairo.OPERATOR_OVER)
-def newwin(above=False):
-    w=Gtk.Window()
+def newwin(above=False,overlay=False):
+    # The notch is an independent override-redirect surface, not a panel.
+    w=Gtk.Window(type=Gtk.WindowType.POPUP if overlay else Gtk.WindowType.TOPLEVEL)
     w.set_decorated(False)
     w.set_resizable(True)
     w.set_accept_focus(False)
@@ -156,11 +157,44 @@ def newwin(above=False):
     w.set_app_paintable(True)
     visual=w.get_screen().get_rgba_visual()
     if visual:w.set_visual(visual)
-    w.set_type_hint(Gdk.WindowTypeHint.DOCK if above else Gdk.WindowTypeHint.UTILITY)
+    w.set_type_hint(Gdk.WindowTypeHint.DOCK if above else Gdk.WindowTypeHint.NORMAL)
     if above:w.set_keep_above(True)
     else:w.set_keep_below(True)
     w.add_events(Gdk.EventMask.BUTTON_PRESS_MASK|Gdk.EventMask.BUTTON_RELEASE_MASK|Gdk.EventMask.POINTER_MOTION_MASK|Gdk.EventMask.LEAVE_NOTIFY_MASK)
     return w
+def alpha_region(image):
+    """One visible span per scanline; retain every nonzero-alpha edge pixel.
+
+    This is the X11 *bounding* shape, not merely a mouse/input mask, so the
+    compositor cannot paint the unused host rectangle. ARGB32 is native endian.
+    """
+    import sys
+    image.flush()
+    pixels=memoryview(image.get_data())
+    stride=image.get_stride(); width=image.get_width()
+    alpha=3 if sys.byteorder=='little' else 0
+    region=cairo.Region()
+    for y in range(image.get_height()):
+        start=y*stride+alpha
+        row=bytes(pixels[start:start+width*4:4])
+        visible=row.strip(b'\0')
+        if visible:
+            x=len(row)-len(row.lstrip(b'\0'))
+            region.union(cairo.RectangleInt(x,y,len(visible),1))
+    return region
+
+def draw_shaped(w,c,image,interactive=False):
+    """Paint ARGB content and clip the actual native window to its silhouette."""
+    native=w.get_window()
+    region=alpha_region(image)
+    if native is not None and getattr(w,'visible_shape',None)!=region:
+        native.shape_combine_region(region,0,0)
+        if interactive:native.input_shape_combine_region(region,0,0)
+        w.visible_shape=region
+    fresh(c)
+    c.set_source_surface(image,0,0)
+    c.paint()
+
 def put(w,x,y,width,height):
     t=(x,y,width,height)
     if not w.get_visible() or getattr(w,'target',None)!=t:
@@ -185,6 +219,10 @@ class Tile:
         self.win=w=newwin()
         self.drag=None
         self.paint=paint
+        self.clock_stamp=None
+        self.clock_previous=None
+        self.clock_started=0.
+        self.clock_animating=False
         w.set_title('EVMS · '+NAMES[key])
         w.connect('draw',self.draw)
         w.connect('button-press-event',self.press)
@@ -223,13 +261,29 @@ class Tile:
         if self.drag is None:
             xy=position(k,d,*wh,rs,data.get('clockTop',88))
             put(self.win,*xy,*wh)
+        if k=='clock':
+            stamp=time.strftime('%H:%M:%S' if data.get('seconds') else '%H:%M')
+            if stamp!=self.clock_stamp:
+                self.clock_previous,self.clock_stamp=self.clock_stamp,stamp
+                self.clock_started=time.monotonic()
+                if self.clock_previous is not None and not self.clock_animating:
+                    self.clock_animating=True
+                    GLib.timeout_add(33,self.clock_frame)
         self.win.queue_draw()
+    def clock_frame(self):
+        self.clock_animating=self.win.get_visible() and time.monotonic()-self.clock_started<.42
+        self.win.queue_draw()
+        return self.clock_animating
     def draw(self,w,c):
         W,H=w.get_allocated_width(),w.get_allocated_height()
-        fresh(c)
+        image=cairo.ImageSurface(cairo.FORMAT_ARGB32,W,H)
+        ctx=cairo.Context(image)
         if self.key=='clock':
-            self.paint(c,W,H,0,self.data,False,0,True)
-        else:card(c,self.key,W,H,datetime.date.today(),self.usage,self.note)
+            data=dict(self.data,_clockStamp=self.clock_stamp,_clockPrevious=self.clock_previous,
+                      _clockProgress=ease((time.monotonic()-self.clock_started)/.42))
+            self.paint(ctx,W,H,0,data,False,0,True)
+        else:card(ctx,self.key,W,H,datetime.date.today(),self.usage,self.note)
+        draw_shaped(w,c,image)
         return True
 def order(d):
     v=d.get('order')
@@ -975,18 +1029,15 @@ class Dock:
         width=min(W,int(55*(len(self.items)+2.4)+50))
         height=166
         put(self.win,a+(W-width)//2,b+H-height,width,height)
-        if not self.running or getattr(self,'lastarea',None)!=(r,self.gap):
-            self.lastarea=(r,self.gap)
-            self.reserve(a,b,W,H)
+        if not self.running:self.clear_reservation()
         self.win.queue_draw()
-    def reserve(self,a,b,W,H):
+    def clear_reservation(self):
+        # A floating dock must never reserve any part of the application work area.
         win=self.win.get_window()
-        if win and b+H==self.win.get_screen().get_height() and shutil.which('xprop'):
-            dist=64+self.gap
-            values=[0,0,0,dist,0,0,0,0,0,0,a,a+W-1]
+        if win and shutil.which('xprop'):
             try:xid=self.x11.X11Window.get_xid(win)
             except (TypeError,AttributeError):return
-            sp.Popen(['xprop','-id',str(xid),'-f','_NET_WM_STRUT_PARTIAL','32c','-set','_NET_WM_STRUT_PARTIAL',','.join(map(str,values))],stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+            sp.Popen(['xprop','-id',str(xid),'-remove','_NET_WM_STRUT','-remove','_NET_WM_STRUT_PARTIAL'],stdout=sp.DEVNULL,stderr=sp.DEVNULL)
     def draw(self,w,c):
         if not self.items or not self.win.get_visible():return True
         W,H=w.get_allocated_width(),w.get_allocated_height()
@@ -999,8 +1050,10 @@ class Dock:
             if q>=1:self.bounce=None
             else:bounce=(i,math.sin(q*math.pi)*2.5)
         hint=self.hovered if time.monotonic()-self.since>.55 else None
-        self.geo,width=dockpaint(c,W,H,icons,title,self.gap,self.tone,self.tide.center.x,self.tide.power.x,hint,self.held,bounce,self.tide.tail.x,self.zoom,self.wave,self.lift)
-        mask=(max(0,int((W-width)/2)),H-self.gap-68,int(width),73)
+        image=cairo.ImageSurface(cairo.FORMAT_ARGB32,W,H)
+        self.geo,width=dockpaint(cairo.Context(image),W,H,icons,title,self.gap,self.tone,self.tide.center.x,self.tide.power.x,hint,self.held,bounce,self.tide.tail.x,self.zoom,self.wave,self.lift)
+        draw_shaped(w,c,image)
+        mask=(max(0,int((W-width)/2)),max(0,H-self.gap-83),int(width),88)
         if mask!=self.shape:
             w.get_window().input_shape_combine_region(cairo.Region(cairo.RectangleInt(*mask)),0,0)
             self.shape=mask
@@ -1114,7 +1167,7 @@ def page(center):
     d=load()
     center.note('Klicken und ziehen zum Verschieben. Doppelklick auf die Notiz zum Schreiben. Die Positionen bleiben lokal gespeichert.')
     boxes={}
-    for k,name in [('dock','Schwebendes Dock mit Zoom'),('calendar','Kalender'),('storage','Speicherplatz'),('note','Notizzettel')]:
+    for k,name in [('dock','Schwebendes Dock mit Zoom (ohne Platzreservierung)'),('calendar','Kalender'),('storage','Speicherplatz'),('note','Notizzettel')]:
         box=Gtk.CheckButton(label=name)
         box.set_active(enabled(d,k))
         boxes[k]=box
@@ -1190,4 +1243,5 @@ def curtain():
         return True
     GLib.timeout_add(32,tick)
     Gtk.main()
+
 

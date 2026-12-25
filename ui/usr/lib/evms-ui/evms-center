@@ -105,9 +105,18 @@ def paint(c,w,h,t,data,hover,idle,clock=False):
     hello=data.get("greetingSeconds",5)
     if clock:
         size=data.get("clockSize",105)
-        stamp=time.strftime("%H:%M:%S" if data.get("seconds") else "%H:%M")
-        label(c,stamp,w/2,h/2+3-16*data.get("showDate",False),size,w-12,(0,0,0,.24))
-        label(c,stamp,w/2,h/2-16*data.get("showDate",False),size,w-12,(*col(data.get("clockColor"),(1,1,1)),.95))
+        stamp=data.get('_clockStamp') or time.strftime("%H:%M:%S" if data.get("seconds") else "%H:%M")
+        previous=data.get('_clockPrevious')
+        progress=data.get('_clockProgress',1.)
+        center=h/2-16*data.get("showDate",False)
+        ink=col(data.get("clockColor"),(1,1,1))
+        def stamp_at(value,dy,alpha):
+            label(c,value,w/2,center+3+dy,size,w-12,(0,0,0,.24*alpha))
+            label(c,value,w/2,center+dy,size,w-12,(*ink,.95*alpha))
+        if previous and progress<1:
+            stamp_at(previous,-12*progress,1-progress)
+            stamp_at(stamp,12*(1-progress),progress)
+        else:stamp_at(stamp,0,1)
         if data.get("showDate"):
             label(c,time.strftime("%d.%m.%Y"),w/2,h-15,21,w-20,(*col(data.get("clockColor"),(1,1,1)),.95))
         return
@@ -310,11 +319,31 @@ def widgets():
     island=Island()
     idle=0
     desk=surface.Desktop(paint)
-    notch=surface.newwin(True)
+    notch=surface.newwin(True,overlay=True)
+    notch.set_title('EVMS Notch')
     def draw(w,c):
-        island.render(c,w.get_allocated_width(),w.get_allocated_height(),data)
+        W,H=w.get_allocated_width(),w.get_allocated_height()
+        image=cairo.ImageSurface(cairo.FORMAT_ARGB32,W,H)
+        island.render(cairo.Context(image),W,H,data)
+        surface.draw_shaped(w,c,image,interactive=True)
         return True
     notch.connect("draw",draw)
+    # Raise at normal app activation/fullscreen transitions, not in a permanent
+    # restacking loop (which could interfere with screen lock or other popups).
+    if desk.dock is not None:
+        wnck=desk.dock.screen
+        watched=[None,None]
+        def raise_notch(*_):
+            native=notch.get_window()
+            if native is not None and notch.get_visible():native.raise_()
+        def active_changed(*_):
+            if watched[0] is not None and watched[1] is not None:
+                watched[0].disconnect(watched[1])
+            app=wnck.get_active_window()
+            watched[:]=[app,app.connect('state-changed',raise_notch) if app else None]
+            raise_notch()
+        wnck.connect('active-window-changed',active_changed)
+        active_changed()
     layout=surface.load()
     def reveal():
         if marker: surface.glass.write(marker,"ready")
@@ -377,10 +406,6 @@ def widgets():
             notch.set_tooltip_text(None if k is None else "Herunterfahren")
         host=366
         surface.put(notch,a+(W-host)//2,b,host,66)
-        mask=(int((host-island.width)/2),0,math.ceil(island.width),math.ceil(island.height))
-        if mask!=island.mask:
-            notch.get_window().input_shape_combine_region(cairo.Region(cairo.RectangleInt(*mask)),0,0)
-            island.mask=mask
         notch.queue_draw()
         changing=island.hover or island.open.x>0 or t<count+2.6
         GLib.timeout_add((16 if changing else 40) if notch.get_visible() else 700,tick)
@@ -1256,4 +1281,5 @@ if __name__=="__main__":
         if sys.argv[1:]==["--office-page"]:center.tabs.set_current_page(center.office_index)
         Gtk.main()
     else: sys.exit(2)
+
 
