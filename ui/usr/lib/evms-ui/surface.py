@@ -434,9 +434,113 @@ class Tile:
         draw_shaped(w,c,image)
         if w.get_child() and w.get_child().get_visible():w.propagate_draw(w.get_child(),c)
         return True
+OFFICE_PINS={'5':'writer','6':'sheets','7':'slides'}
+
+def pin_valid(key):
+    if not isinstance(key,str):return False
+    if key in ORDER:return True
+    if key.startswith('app:'):
+        return key.endswith('.desktop') and '/' not in key and chr(0) not in key
+    if key.startswith('local:'):
+        parts=key.split(':',2)
+        return len(parts)==3 and len(parts[1])==64 and parts[2].startswith('/') and parts[2].endswith('.desktop') and chr(0) not in key
+    return False
+
 def order(d):
+    local=d.get('dockPins')
+    if isinstance(local,list) and all(pin_valid(i) for i in local) and len(local)==len(set(local)):
+        return local[:]
     v=d.get('order')
     return v[:] if isinstance(v,list) and all(type(i)==str for i in v) and sorted(v)==sorted(ORDER) else ORDER[:]
+
+def pin_move(ids,keys,index):
+    # Move existing links instead of creating duplicates.
+    keys=list(dict.fromkeys(keys))
+    index-=sum(k in keys for k in ids[:index])
+    rest=[k for k in ids if k not in keys]
+    return rest[:index]+keys+rest[index:]
+
+def local_entry(path,expected=None):
+    import hashlib
+    if not path.is_file() or path.suffix!='.desktop' or path.stat().st_size>1048576:
+        raise ValueError('Bitte ziehe eine App-Verknüpfung (.desktop) in die Leiste.')
+    raw=path.read_bytes()
+    digest=hashlib.sha256(raw).hexdigest()
+    if expected and expected!=digest:raise ValueError('Verknüpfung geändert. Bitte erneut anheften.')
+    f=GLib.KeyFile.new()
+    f.load_from_bytes(GLib.Bytes.new(raw),GLib.KeyFileFlags.NONE)
+    if f.get_string('Desktop Entry','Type')!='Application':
+        raise ValueError('Wähle eine Anwendung.')
+    app=Gio.DesktopAppInfo.new_from_keyfile(f)
+    if not app:raise ValueError('Die Anwendung ist nicht verfügbar.')
+    return app,digest
+
+def app_pin(app,pins):
+    command=app.get_commandline()
+    for key in ORDER:
+        if key in pins and pins[key][2] and command and pins[key][2].get_commandline()==command:return key
+    aid=app.get_id()
+    for key,kind in OFFICE_PINS.items():
+        if aid=='evms-office-'+kind+'.desktop' or command=='/usr/bin/evms-center --office-launch '+kind:return key
+    if pin_key('',app.get_name(),app)=='firefox' and '4' in pins and pin_key('4',pins['4'][0],pins['4'][2])=='firefox':return '4'
+    if aid and pin_valid('app:'+aid):return 'app:'+aid
+    raise ValueError('Diese App hat keine installierte Verknüpfung.')
+
+def drop_pin(uri,pins):
+    file=Gio.File.new_for_uri(uri)
+    if not file.is_native() or not file.get_path():raise ValueError('Bitte eine lokale App auswählen.')
+    path=Path(file.get_path()).resolve(strict=True)
+    app,digest=local_entry(path)
+    for installed in Gio.AppInfo.get_all():
+        if installed.get_id() and installed.get_commandline() and installed.get_commandline()==app.get_commandline():
+            return app_pin(installed,pins)
+    # Standalone launchers must already be executable and owned by this user
+    # or the system. Pinning never executes them or changes permissions.
+    if path.stat().st_uid not in (0,os.getuid()) or not os.access(path,os.X_OK) or path.stat().st_mode & 0o022:
+        raise ValueError('Diese Verknüpfung ist nicht freigegeben. Wähle die App über „App hinzufügen …“.')
+    return 'local:'+digest+':'+str(path)
+
+def resolve_pin(key):
+    if key.startswith('app:'):return Gio.DesktopAppInfo.new(key[4:])
+    _,digest,path=key.split(':',2)
+    return local_entry(Path(path),digest)[0]
+
+def app_item(key):
+    try:
+        app=resolve_pin(key)
+        if app:
+            pix=None
+            if app.get_icon():
+                info=Gtk.IconTheme.get_default().lookup_by_gicon(app.get_icon(),96,Gtk.IconLookupFlags.FORCE_SIZE)
+                if info:
+                    try:pix=info.load_icon()
+                    except GLib.Error:pass
+            return app.get_display_name(),pix or icon('application-x-executable'),app
+    except (OSError,ValueError,TypeError,GLib.Error):pass
+    return 'Nicht verfügbar · erneut anheften',icon('dialog-warning'),None
+
+def office_pin(kind):
+    name=next(row[1] for row in OFFICE_APPS if row[0]==kind)
+    loader=GdkPixbuf.PixbufLoader.new_with_type('png')
+    loader.write(office_icon(kind));loader.close()
+    return name,loader.get_pixbuf(),None
+
+def migrate_panel_office():
+    # Only replace unmodified EVMS factory links in this user's Xfce profile.
+    for key,kind in OFFICE_PINS.items():
+        rel='xfce4/panel/launcher-'+key+'/'+key+'.desktop'
+        target=P/rel
+        default=BASE/'defaults'/rel
+        source=Path(GLib.get_user_data_dir())/'applications'/('evms-office-'+kind+'.desktop')
+        if not source.is_file() or not target.is_file() or target.is_symlink() or not default.is_file():continue
+        if target.read_bytes()!=default.read_bytes():continue
+        if b'go.microsoft.com/fwlink' not in default.read_bytes():continue
+        name=next(row[1] for row in OFFICE_APPS if row[0]==kind)
+        f=GLib.KeyFile.new()
+        for field,value in [('Type','Application'),('Name',name),('Icon',str(P/'office-icons'/(kind+'.png'))),('Exec','/usr/bin/evms-center --office-launch '+kind)]:
+            f.set_string('Desktop Entry',field,value)
+        glass.write(target,f.to_data()[0])
+
 def ease(t):
     t=clamp(t,0.,1.)
     return t*t*(3-2*t)
@@ -601,13 +705,17 @@ def icon(key):
 def pinned():
     result={'start':('Start',icon(str(BASE/'icons/windows.svg')),None)}
     for k in ORDER[1:]:
+        if k in OFFICE_PINS:
+            result[k]=office_pin(OFFICE_PINS[k])
+            continue
         rel='xfce4/panel/launcher-'+k+'/'+k+'.desktop'
         file=P/rel
         if not file.is_file():file=BASE/'defaults'/rel
         f=GLib.KeyFile.new()
         f.load_from_file(str(file),GLib.KeyFileFlags.NONE)
         name=f.get_locale_string('Desktop Entry','Name',None)
-        app=Gio.DesktopAppInfo.new_from_filename(str(file))
+        try:app=Gio.DesktopAppInfo.new_from_filename(str(file))
+        except TypeError:app=None
         ico=icon(f.get_string('Desktop Entry','Icon'))
         if not ico:ico=icon({'4':'web-browser','9':'org.xfce.mousepad','10':'org.xfce.terminal','11':'accessories-calculator','12':'preferences-system'}.get(k,'application-x-executable'))
         result[k]=(name,ico,app)
@@ -1160,6 +1268,7 @@ def dock_groups(ids,pins,tasks,limit):
     for key,windows in list(groups.items())[:limit]:
         first=windows[0]
         items.append(('Firefox' if key=='firefox' else first.get_name() or 'Fenster',first.get_icon(),windows))
+    if not items:items.append(('App hinzufügen',icon('list-add'),[]))
     return items,targets
 
 def badge(c,x,y,count):
@@ -1335,6 +1444,77 @@ class Dock:
         w.connect('leave-notify-event',self.leave)
         w.connect('button-press-event',self.press)
         w.connect('button-release-event',self.release)
+        w.drag_dest_set(Gtk.DestDefaults.MOTION|Gtk.DestDefaults.HIGHLIGHT,[],Gdk.DragAction.COPY)
+        w.drag_dest_add_uri_targets()
+        w.connect('drag-drop',self.request_drop)
+        w.connect('drag-data-received',self.drop_apps)
+    def request_drop(self,w,context,x,y,stamp):
+        target=w.drag_dest_find_target(context,None)
+        if not target:return False
+        w.drag_get_data(context,target,stamp)
+        return True
+    def persist(self,keys):
+        commit(dockPins=keys)
+        self.hovered=self.held=self.press_at=None
+        self.update(load(),rects())
+    def pin_error(self,err):
+        msg=Gtk.MessageDialog(text=str(err),buttons=Gtk.ButtonsType.OK)
+        msg.run();msg.destroy()
+    def add_keys(self,keys,index):
+        if not keys:return
+        if not all(pin_valid(k) for k in keys):raise ValueError('Ungültige Verknüpfung.')
+        self.persist(pin_move(self.ids,keys,min(index,len(self.ids))))
+    def drop_apps(self,w,context,x,y,data,info,stamp):
+        try:
+            keys=[drop_pin(uri,self.pins) for uri in data.get_uris() or []]
+            if not keys:raise ValueError('Bitte eine App-Verknüpfung auswählen.')
+            index=sum(cx<x for cx,_,_ in self.geo[:len(self.ids)])
+            self.add_keys(keys,index)
+        except (OSError,ValueError,TypeError,GLib.Error) as err:
+            Gtk.drag_finish(context,False,False,stamp)
+            self.pin_error(err)
+        else:Gtk.drag_finish(context,True,False,stamp)
+    def add_app(self,index,task=None):
+        try:
+            apps=[app for app in Gio.AppInfo.get_all() if app.get_id() and app.should_show()]
+            if task:
+                key=task_key(task)
+                match=[app for app in apps if key in (app_key(app.get_id()),app_key(Path(app.get_executable() or '').name),app_key(app.get_startup_wm_class()))]
+                if len(match)==1:
+                    self.add_keys([app_pin(match[0],self.pins)],index)
+                    return
+            dialog=Gtk.Dialog(title='App zur Leiste hinzufügen')
+            dialog.set_default_size(420,440)
+            dialog.add_buttons('Abbrechen',Gtk.ResponseType.CANCEL,'Hinzufügen',Gtk.ResponseType.OK)
+            box=dialog.get_content_area()
+            box.set_border_width(12);box.set_spacing(8)
+            search=Gtk.SearchEntry(placeholder_text='App suchen')
+            box.pack_start(search,False,False,0)
+            scroll=Gtk.ScrolledWindow()
+            box.pack_start(scroll,True,True,0)
+            rows=Gtk.ListBox()
+            scroll.add(rows)
+            for app in sorted(apps,key=lambda a:a.get_display_name().casefold()):
+                row=Gtk.ListBoxRow()
+                row.app=app
+                line=Gtk.Box(spacing=10,border_width=5)
+                if app.get_icon():line.add(Gtk.Image.new_from_gicon(app.get_icon(),Gtk.IconSize.LARGE_TOOLBAR))
+                line.add(Gtk.Label(label=app.get_display_name(),xalign=0))
+                row.add(line);rows.add(row)
+            rows.set_filter_func(lambda row:search.get_text().casefold() in row.app.get_display_name().casefold())
+            def filter_apps(*_):
+                rows.invalidate_filter()
+                first=next((r for r in rows.get_children() if r.get_child_visible()),None)
+                if first:rows.select_row(first)
+            search.connect('search-changed',filter_apps)
+            search.connect('activate',lambda *_:dialog.response(Gtk.ResponseType.OK))
+            rows.connect('row-activated',lambda *_:dialog.response(Gtk.ResponseType.OK))
+            dialog.show_all();search.grab_focus()
+            answer=dialog.run();chosen=rows.get_selected_row()
+            selected=chosen.app if chosen and chosen.get_child_visible() else None
+            dialog.destroy()
+            if answer==Gtk.ResponseType.OK and selected:self.add_keys([app_pin(selected,self.pins)],index)
+        except (OSError,ValueError,TypeError,GLib.Error) as err:self.pin_error(err)
     def update(self,d,rs):
         r=primary(rs,d.get('side'))
         self.monitor=r
@@ -1359,6 +1539,10 @@ class Dock:
         self.tone=design.get('color','graphite')
         if self.press_at is not None:return
         self.ids=order(d)
+        for key in list(self.pins):
+            if key not in ORDER and key not in self.ids:self.pins.pop(key)
+        for key in self.ids:
+            if key not in self.pins:self.pins[key]=app_item(key)
         tasks=[x for x in self.screen.get_windows() if not x.is_skip_tasklist() and x.get_pid()!=os.getpid()]
         self.tasks=tasks
         n=max(1,int(W/42)-len(self.ids)-3)
@@ -1432,6 +1616,8 @@ class Dock:
         self.hovered=selected
         if self.press_at is not None:
             i,x=self.press_at
+            if i>=len(self.ids) and abs(x-e.x)>8 and self.items[i][2]:
+                self.held=i
             if i<len(self.ids) and abs(x-e.x)>6:
                 self.held=i
                 j=self.hovered
@@ -1472,6 +1658,14 @@ class Dock:
     def press(self,w,e):
         if e.button==3:
             actions=[('Schreibtisch anzeigen',self.show_desktop),('EVMS-Schere · Bildschirmausschnitt',lambda:GLib.timeout_add(260,snip)),('EVMS-Zentrale',settings),('Alle Anwendungen',lambda:sp.Popen(['xfce4-appfinder'])),('EVMS Office',office_menu)]
+            index=self.hit(e.x)
+            actions.insert(0,('App hinzufügen …',lambda:self.add_app(len(self.ids))))
+            if index is not None and index<len(self.ids):
+                pin=self.ids[index]
+                actions.insert(0,('„'+self.items[index][0]+'“ aus der Leiste entfernen',lambda:self.persist([k for k in self.ids if k!=pin])))
+            elif index is not None and index<len(self.items) and self.items[index][2]:
+                task=self.items[index][2][0]
+                actions.insert(0,('An Leiste anheften',lambda:self.add_app(len(self.ids),task)))
             actions.extend((name,lambda k=kind:sp.Popen(['/usr/bin/evms-center','--office-launch',k])) for kind,name,*_ in OFFICE_APPS)
             actions.extend(((t.get_name() or 'Fenster')[:55],lambda t=t:self.activate(t)) for t in self.tasks)
             actions.append(('Abmelden oder ausschalten',lambda:sp.Popen(['xfce4-session-logout'])))
@@ -1482,8 +1676,14 @@ class Dock:
         if not self.press_at or e.button!=1:return True
         i,_=self.press_at
         self.press_at=None
-        if self.held is not None:
-            commit(order=self.ids)
+        if self.held is not None and i>=len(self.ids):
+            self.held=self.hovered=None
+            if 0<=e.y<w.get_allocated_height() and self.items[i][2]:
+                index=sum(cx<e.x for cx,_,_ in self.geo[:len(self.ids)])
+                self.add_app(index,self.items[i][2][0])
+            self.animate()
+        elif self.held is not None:
+            commit(dockPins=self.ids)
             self.held=None
             self.hovered=self.hit(e.x) if 0<=e.y<w.get_allocated_height() and abs(e.x-w.get_allocated_width()/2)<(len(self.items)*55+22)/2 else None
             self.animate()
@@ -1492,6 +1692,16 @@ class Dock:
             self.animate()
             item=self.items[i][2]
             try:
+                if i<len(self.ids):
+                    pin=self.ids[i]
+                    if pin in OFFICE_PINS:
+                        if office_command():office_launch(OFFICE_PINS[pin])
+                        else:office_menu()
+                        return True
+                    if pin.startswith('local:'):item=resolve_pin(pin)
+                elif not self.ids and not item:
+                    self.add_app(0)
+                    return True
                 windows=self.targets.get(self.ids[i],[]) if i<len(self.ids) else item
                 self.screen.force_update()
                 live=[x for x in self.screen.get_windows() if not x.is_skip_tasklist() and x.get_pid()!=os.getpid()]
@@ -1765,7 +1975,9 @@ def page(center):
         center.dialog(message)
     center.action('EVMS-Schere · Bildschirmausschnitt starten',lambda:sp.Popen(['/usr/bin/evms-center','--snip']))
     center.action('Ausschnitt · Super + Umschalt + S einrichten',shortcut)
-    center.action('Anordnung zurücksetzen',lambda:commit(order=ORDER,**{'pos_'+k:None for k in NAMES}))
+    center.note('App vom Desktop in die Leiste ziehen. Rechtsklick zum Hinzufügen oder Entfernen. Offene Fenster bleiben bis zum Schließen sichtbar.')
+    center.action('Standardleiste wiederherstellen',lambda:commit(dockPins=None,order=ORDER))
+    center.action('Anordnung zurücksetzen',lambda:commit(dockPins=None,order=ORDER,**{'pos_'+k:None for k in NAMES}))
 def signalpath():
     token=os.environ.get('EVMS_SPLASH_TOKEN','')
     if not token.isdecimal():return None

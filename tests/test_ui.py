@@ -236,3 +236,68 @@ with tempfile.TemporaryDirectory() as h:
         confirm.return_value=True;center.remove_screenshooter()
         launch.assert_called_once_with(['/usr/bin/pkexec','/usr/bin/dpkg','--remove','xfce4-screenshooter'],stdin=subprocess.DEVNULL)
     print('PASS: desktop minimization, Firefox instances and launcher, scoped removal')
+    # Local dock customizations survive a remote order update and do not
+    # permit remote layouts to supply launcher paths.
+    old=surface.ORDER[::-1]
+    assert surface.order(dict(order=old))==old
+    assert surface.order(dict(dockPins=[],order=old))==[]
+    assert surface.order(dict(dockPins=['app:../oops.desktop']))==surface.ORDER
+    assert surface.pin_move(['3','5','6'],['5'],3)==['3','6','5']
+    assert surface.pin_move(['3','5','6'],['5','5','7'],0)==['5','7','3','6']
+    assert surface.dock_groups([],{},[],3)[0][0][0]=='App hinzufügen'
+    for key,kind in surface.OFFICE_PINS.items():
+        name,pix,app=surface.office_pin(kind)
+        assert pix.get_width()==96 and app is None
+        dock.ids=[key];dock.items=[(name,pix,app)]
+        dock.press_at=(0,0)
+        with patch.object(surface,'office_command',return_value='onlyoffice-desktopeditors'),patch.object(surface.sp,'Popen') as launch:
+            surface.Dock.release(dock,None,event)
+            launch.assert_called_once_with(['onlyoffice-desktopeditors','--new:'+{'5':'word','6':'cell','7':'slide'}[key]])
+        dock.press_at=(0,0)
+        with patch.object(surface,'office_command',return_value=None),patch.object(surface,'office_menu') as setup:
+            surface.Dock.release(dock,None,event)
+            setup.assert_called_once()
+    link=Path(h)/'Desktop'/'My test.desktop'
+    original='[Desktop Entry]\nType=Application\nName=Probe\nExec=/bin/true --demo-evms\nIcon=edit-cut\n'
+    link.write_text(original);link.chmod(0o755)
+    with patch.object(surface.Gio.AppInfo,'get_all',return_value=[]),patch.object(surface.sp,'Popen') as launch:
+        custom=surface.drop_pin(link.as_uri(),{})
+        assert surface.pin_valid(custom) and surface.app_item(custom)[0]=='Probe'
+        launch.assert_not_called()
+        surface.commit(dockPins=[custom,'5'],order=old)
+        assert surface.order(surface.load())==[custom,'5']
+        surface.commit(dockPins=['5'])
+        assert surface.order(surface.load())==['5'] and link.read_text()==original
+        link.write_text(original.replace('true','false'))
+        assert surface.app_item(custom)[2] is None
+        link.chmod(0o644)
+        try:surface.drop_pin(link.as_uri(),{})
+        except ValueError:pass
+        else:raise AssertionError('Untrusted launcher accepted')
+    with patch.object(surface,'BASE',Path(h)/'stock'),patch.object(surface.GLib,'get_user_data_dir',return_value=str(Path(h)/'menu')):
+        for key in surface.OFFICE_PINS:
+            rel=f'xfce4/panel/launcher-{key}/{key}.desktop'
+            for root in (surface.P,surface.BASE/'defaults'):
+                target=root/rel
+                target.parent.mkdir(parents=True,exist_ok=True)
+                target.write_text('Exec=xdg-open https://go.microsoft.com/fwlink')
+        (surface.P/rel).write_text('custom')
+        surface.migrate_panel_office()
+        assert '--office-launch writer' in (surface.P/'xfce4/panel/launcher-5/5.desktop').read_text()
+        assert (surface.P/rel).read_text()=='custom'
+    print('PASS: Office dock launch, safe desktop drop, pin sorting, removal and Xfce migration')
+    win=Gtk.Window()
+    win.drag_dest_set(Gtk.DestDefaults.MOTION|Gtk.DestDefaults.HIGHLIGHT,[],surface.Gdk.DragAction.COPY)
+    win.drag_dest_add_uri_targets()
+    assert hasattr(win,'drag_get_data') and hasattr(win,'drag_dest_find_target')
+    win.destroy()
+    dock.ids=['start','4','7'];dock.geo=[(30,10,20),(90,10,20),(150,10,20)]
+    dock.pins={}
+    selection=Mock();selection.get_uris.return_value=[link.as_uri()]
+    link.write_text(original);link.chmod(0o755)
+    with patch.object(Gtk,'drag_finish') as finish,patch.object(surface.Gio.AppInfo,'get_all',return_value=[]):
+        surface.Dock.drop_apps(dock,None,None,70,0,selection,0,1)
+        dock.add_keys.assert_called_once_with([custom],1)
+        finish.assert_called_once_with(None,True,False,1)
+    assert link.read_text()==original
+    print('PASS: GTK drag target and copy-only insertion')

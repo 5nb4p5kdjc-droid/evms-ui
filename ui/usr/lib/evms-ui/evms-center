@@ -635,7 +635,9 @@ def widgets():
     # All four launchers are available immediately after signing into EVMS; never replace user files.
     try:surface.snip_launcher()
     except OSError as err:print(err,file=sys.stderr)
-    try:surface.office_shortcuts(on_desktop=True)
+    try:
+        surface.office_shortcuts(on_desktop=True)
+        surface.migrate_panel_office()
     except (OSError,ValueError) as err:print('EVMS Office-Verknüpfungen:',err,file=sys.stderr)
     channel.timer(current,lambda d: store(CONF,json.dumps(d,ensure_ascii=False)),wallpaper,screen.is_composited)
     sync()
