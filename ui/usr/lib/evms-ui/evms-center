@@ -110,13 +110,35 @@ def paint(c,w,h,t,data,hover,idle,clock=False):
         progress=data.get('_clockProgress',1.)
         center=h/2-16*data.get("showDate",False)
         ink=col(data.get("clockColor"),(1,1,1))
-        def stamp_at(value,dy,alpha):
-            label(c,value,w/2,center+3+dy,size,w-12,(0,0,0,.24*alpha))
-            label(c,value,w/2,center+dy,size,w-12,(*ink,.95*alpha))
-        if previous and progress<1:
-            stamp_at(previous,-12*progress,1-progress)
-            stamp_at(stamp,12*(1-progress),progress)
-        else:stamp_at(stamp,0,1)
+        c.save()
+        c.select_font_face('DejaVu Sans Light',cairo.FONT_SLANT_NORMAL,cairo.FONT_WEIGHT_NORMAL)
+        c.set_font_size(size)
+        advances=[size*(.32 if ch==':' else .64) for ch in stamp]
+        x=(w-sum(advances))/2
+        for i,(ch,step) in enumerate(zip(stamp,advances)):
+            def glyph(digit,dy,opacity):
+                c.save()
+                c.translate(x+step/2,center+dy*size)
+                a,b,width,height,*_=c.text_extents(digit)
+                c.move_to(-a-width/2,-b-height/2)
+                c.text_path(digit)
+                c.set_line_join(cairo.LINE_JOIN_ROUND)
+                for weight in (.065,.035):
+                    c.set_line_width(weight*size)
+                    c.set_source_rgba(.02,.07,.14,.12*opacity)
+                    c.stroke_preserve()
+                fade=cairo.LinearGradient(0,-size*.39,0,size*.39)
+                for at,alpha in ((0,1),(.48,.84),(.55,.69),(1,.92)):
+                    fade.add_color_stop_rgba(at,*ink,alpha*opacity)
+                c.set_source(fade);c.fill_preserve()
+                c.set_source_rgba(1,1,1,.62*opacity);c.set_line_width(1);c.stroke()
+                c.restore()
+            if previous and len(previous)==len(stamp) and previous[i]!=ch and progress<1:
+                glyph(previous[i],-.27*progress,1-progress)
+                glyph(ch,.27*(1-progress),progress)
+            else:glyph(ch,0,1)
+            x+=step
+        c.restore()
         if data.get("showDate"):
             label(c,time.strftime("%d.%m.%Y"),w/2,h-15,21,w-20,(*col(data.get("clockColor"),(1,1,1)),.95))
         return
@@ -147,9 +169,94 @@ def power_symbol(c,x,y,focus):
     c.move_to(0,-11.5); c.line_to(0,-.8); c.stroke()
     c.restore()
 
-class Island:
-    """The original EVMS eyes remain visible; only the hover area reveals power."""
+TOOLS=('Herunterfahren','Timer','Zurück','Wiedergabe / Pause','Weiter','Lokale Hinweise','ChatGPT im Browser')
+def media(command):
+    from gi.repository import Gio
+    def connect():
+        bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
+        def request(name,path,interface,method,args=None):
+            return bus.call_sync(name,path,interface,method,args,None,Gio.DBusCallFlags.NO_AUTO_START,1000,None)
+        names=request('org.freedesktop.DBus','/org/freedesktop/DBus','org.freedesktop.DBus','ListNames').unpack()[0]
+        players=[n for n in names if n.startswith('org.mpris.MediaPlayer2.')]
+        path='/org/mpris/MediaPlayer2'
+        interface='org.mpris.MediaPlayer2.Player'
+        for name in players:
+            try:
+                status=request(name,path,'org.freedesktop.DBus.Properties','Get',GLib.Variant('(ss)',(interface,'PlaybackStatus'))).unpack()[0]
+                if status=='Playing':break
+            except GLib.Error:continue
+        else:name=players[0] if players else None
+        if name:request(name,path,interface,command)
+        else:GLib.idle_add(Gdk.beep)
+    def worker():
+        try:connect()
+        except GLib.Error:GLib.idle_add(Gdk.beep)
+    import threading
+    threading.Thread(target=worker,daemon=True).start()
+
+class Helper:
     def __init__(self):
+        self.end=None
+        self.notice=False
+        self.agenda=[]
+        self.old=None
+        self.file=surface.P/'hinweise.json'
+    def timer(self,minutes):
+        self.end=time.monotonic()+minutes*60 if minutes else None
+    def remaining(self):
+        if self.end is None:return ''
+        seconds=max(0,math.ceil(self.end-time.monotonic()))
+        return '%02d:%02d'%divmod(seconds,60)
+    def check(self):
+        now=surface.datetime.datetime.now()
+        self.agenda=[]
+        self.old=None
+        try:
+            self.agenda=[r for r in surface.events() if now.strftime('%Y-%m-%d %H:%M')<=r[0]<=(now+surface.datetime.timedelta(days=1)).strftime('%Y-%m-%d %H:%M')]
+        except (ValueError,OSError,TypeError):pass
+        try:
+            stamp=surface.NOTE.stat().st_mtime_ns
+            if time.time()-stamp/1e9>7*86400 and surface.read_note().strip():
+                self.old=stamp
+                if self.file.exists():
+                    saved=json.loads(self.file.read_text())
+                    if saved['stamp']==stamp and saved['until']>time.time():self.old=None
+        except (OSError,ValueError,TypeError,KeyError):pass
+        self.notice=bool(self.old or self.agenda)
+        if self.end is not None and time.monotonic()>=self.end:
+            self.end=None
+            Gdk.beep()
+            if surface.shutil.which('notify-send'):sp.Popen(['notify-send','EVMS','Dein Timer ist abgelaufen.'])
+    def decide(self,stamp,days):
+        if surface.NOTE.stat().st_mtime_ns!=stamp:return
+        if days:surface.glass.write(self.file,json.dumps(dict(stamp=stamp,until=time.time()+days*86400)))
+        else:
+            dialog=Gtk.MessageDialog(text='Inhalt des Desktop-Notizzettels löschen?',buttons=Gtk.ButtonsType.YES_NO)
+            answer=dialog.run();dialog.destroy()
+            if answer==Gtk.ResponseType.YES and surface.NOTE.stat().st_mtime_ns==stamp:
+                surface.glass.write(surface.NOTE,'')
+        self.check()
+    def action(self,index,w,event):
+        if index==0:quick_action(w)
+        elif index==1:
+            items=[(f'{m} Minuten',lambda m=m:self.timer(m)) for m in (1,3,5,10,15,20,25,30,45,60)]
+            if self.end is not None:items.insert(0,('Stoppen · '+self.remaining(),lambda:self.timer(0)))
+            surface.popup(event,items)
+        elif index<=4:media(('Previous','PlayPause','Next')[index-2])
+        elif index==5:
+            self.check()
+            items=[(stamp[8:10]+'.'+stamp[5:7]+'.  '+stamp[-5:]+'   '+title[:45],lambda:None) for stamp,title in self.agenda[:8]]
+            stamp=self.old
+            if stamp:
+                items.append(('Notizzettel seit einer Woche unverändert',lambda:None))
+                items.extend((title,lambda days=days:self.decide(stamp,days)) for title,days in [('Behalten',36500),('Morgen erinnern',1),('Zettel leeren …',0)])
+            surface.popup(event,items or [('Keine Hinweise für die nächsten 24 Stunden',lambda:None)])
+        elif index==6:sp.Popen(['xdg-open','https://chatgpt.com/'])
+
+class Island:
+    """The original EVMS eyes remain visible; hover reveals actions."""
+    def __init__(self):
+        self.helper=Helper()
         self.open=surface.Spring()
         self.sleep=surface.Spring()
         self.hover=False
@@ -176,10 +283,10 @@ class Island:
         if hello:
             a=surface.ease((t-hello)/.42)
             b=surface.ease((t-hello-1.73)/.42)
-            self.width=(366-124*a)*(1-b)+b*small+66*f
+            self.width=(366-124*a)*(1-b)+b*small+(366-small)*f
             self.height=(66-22*a)*(1-b)+b*36+14*f
         else:
-            self.width=small+66*f
+            self.width=small+(366-small)*f
             self.height=36+14*f
         # The host is 366px wide and the remote base width is at most 240px.
         self.width=min(366,self.width)
@@ -192,7 +299,12 @@ class Island:
     def hit(self,x,y):
         if not (self.ready and self.hover and self.open.x>=.84):return None
         px,py=self.power_position()
-        return 0 if (x-px)**2+(y-py)**2<=20**2 else None
+        if (x-px)**2+(y-py)**2<=20**2:return 0
+        for i,(cx,radius) in enumerate(self.buttons(),1):
+            if abs(x-cx)<radius and abs(y-py)<=20:return i
+        return None
+    def buttons(self):
+        return [(92,31),(143,17),(178,17),(213,17),(250,17),(287,18)]
     def point(self,x,y,W):
         self.hover=True
         self.pointer=(x-W/2,y)
@@ -260,6 +372,15 @@ class Island:
             if focus:
                 c.set_source_rgba(1,.20,.25,.17);c.arc(px,py,18,0,math.tau);c.fill()
             power_symbol(c,px,py,focus)
+            icons=[self.helper.remaining() or '◷','◀','▶Ⅱ','▶','✦','GPT']
+            for i,((x,radius),icon) in enumerate(zip(self.buttons(),icons),1):
+                if self.hot==i:
+                    glass=surface.glass
+                    glass.outline(c,x-radius+1,py-16,2*radius-2,32,12)
+                    c.set_source_rgba(.5,.8,1,.19);c.fill()
+                label(c,icon,x,py,20 if len(icon)==1 else 13,radius*2-4,(.77,.91,1,1))
+                if i==5 and self.helper.notice:
+                    c.set_source_rgb(1,.73,.32);c.arc(x+9,py-10,3,0,math.tau);c.fill()
             c.pop_group_to_source();c.paint_with_alpha(alpha)
         c.restore()
 
@@ -353,7 +474,7 @@ def widgets():
         previous=island.hot
         k=island.point(e.x,e.y,w.get_allocated_width())
         if previous!=k:
-            w.set_tooltip_text(None if k is None else "Herunterfahren")
+            w.set_tooltip_text(None if k is None else TOOLS[k])
         return True
     def leave(w,e):
         island.leave()
@@ -367,7 +488,7 @@ def widgets():
         if e.button!=1 or e.type!=Gdk.EventType.BUTTON_PRESS:return False
         index=island.hit(e.x-(w.get_allocated_width()-island.width)/2,e.y)
         if index is None:return True
-        try:quick_action(w)
+        try:island.helper.action(index,w,e)
         except OSError as err:
             msg=Gtk.MessageDialog(text=str(err),buttons=Gtk.ButtonsType.OK)
             msg.run()
@@ -378,7 +499,7 @@ def widgets():
         nonlocal idle,data,layout
         layout=surface.load()
         data={**current(),**channel.extra()}
-        if layout.get("localSize") in (76,105,138):data["clockSize"]=layout["localSize"]
+        if type(layout.get('localSize')) is int and 40<=layout['localSize']<=180:data["clockSize"]=layout["localSize"]
         if type(layout.get("seconds")) is bool:data["seconds"]=layout["seconds"]
         if layout.get("sleep") in (60,120,300,600,0):data["sleepAfter"]=layout["sleep"]
         try:
@@ -386,6 +507,7 @@ def widgets():
         except (OSError,sp.SubprocessError,ValueError): idle=0
         try:
             rs=surface.rects()
+            island.helper.check()
             if rs:desk.update(data,layout,rs)
         except Exception:
             import traceback
@@ -403,7 +525,7 @@ def widgets():
         island.advance(t,data,idle)
         if previous!=island.hot:
             k=island.hot
-            notch.set_tooltip_text(None if k is None else "Herunterfahren")
+            notch.set_tooltip_text(None if k is None else TOOLS[k])
         host=366
         surface.put(notch,a+(W-host)//2,b,host,66)
         notch.queue_draw()

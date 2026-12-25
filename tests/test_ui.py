@@ -77,6 +77,41 @@ with tempfile.TemporaryDirectory() as h:
     assert island.open.x>.9
     bright,red=notch_pixels(island,data);assert bright>20 and red>20
     assert island.hit(*island.power_position())==0 and island.hit(40,island.height/2) is None
+    for i,(x,r) in enumerate(island.buttons(),1):assert island.hit(x,island.height/2)==i
+    helper=island.helper
+    with patch.object(surface.time,'monotonic',return_value=100):
+        helper.timer(5);assert helper.remaining()=='05:00'
+    helper.timer(0);assert not helper.remaining()
+    with patch.object(api['sp'],'Popen') as launch:
+        helper.action(6,None,None);launch.assert_called_once_with(['xdg-open','https://chatgpt.com/'])
+    note=surface.Tile('note',api['paint'])
+    cal=surface.Tile('calendar',api['paint'])
+    for tile in (note,cal):tile.update({},dict(note=True,calendar=True),[(0,0,1024,768)],(1,1),'')
+    note.buf.set_text('Schöne Grüße! '*150)
+    assert surface.read_note()=='Schöne Grüße! '*150
+    os.utime(surface.NOTE,(1,1))
+    helper.check();assert helper.old
+    helper.decide(helper.old,1);assert not helper.old and surface.read_note()
+    day=surface.datetime.date(2028,2,29)
+    cal.agenda(day);cal.title.set_text('Kaffee');cal.when.set_text('25:30');cal.add_event()
+    assert not surface.events()
+    cal.when.set_text('08:15');cal.add_event()
+    assert surface.events()==[['2028-02-29 08:15','Kaffee']]
+    cal.agenda(day)
+    import sys
+    with patch.object(sys,'excepthook') as errors:
+        while Gtk.events_pending():Gtk.main_iteration()
+        if os.getenv('GITHUB_ACTIONS') or not errors.called:
+            assert not errors.called,errors.call_args_list
+            assert note.win.visible_shape and cal.win.visible_shape
+        else:
+            assert all('foreign struct converter' in str(call.args[1]) for call in errors.call_args_list)
+            print('Local GTK cairo bridge unavailable, drawing checked in CI')
+    assert cal.title.get_mapped() and note.view.get_mapped()
+    button=Gtk.Button(label='×')
+    cal.remove_event(button,surface.events()[0]);assert surface.events()
+    cal.remove_event(button,surface.events()[0]);assert not surface.events()
+    note.win.destroy();cal.win.destroy()
     island.leave()
     assert island.hit(*island.power_position()) is None
     for i in range(70,150):island.advance(8+i/60,data,0)

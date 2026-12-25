@@ -100,8 +100,8 @@ def card(c,key,w,h,day,usage,note):
     accent=(.54,.84,1,1)
     faint=(.83,.89,.97,.85)
     if key=='calendar':
-        text(c,MONTHS[day.month-1],22,32,17,bold=True,limit=138)
-        text(c,str(day.year),w-61,32,13,faint)
+        text(c,'‹',24,33,20);text(c,'›',w-33,33,20);text(c,MONTHS[day.month-1]+' '+str(day.year),w/2,32,15,bold=True,center=True,limit=162)
+
         for i,k in enumerate(['Mo','Di','Mi','Do','Fr','Sa','So']):
             text(c,k,31+i*30,57,11,faint,center=True)
         for j,week in enumerate(calendar.Calendar(0).monthdayscalendar(day.year,day.month)):
@@ -123,24 +123,25 @@ def card(c,key,w,h,day,usage,note):
             color(c,clr)
             c.fill()
     else:
-        import textwrap
         text(c,'Notiz',22,33,16,(1,.85,.48,1),True)
-        lines=[s for line in note.splitlines() for s in (textwrap.wrap(line,24) or [''])]
-        for i,s in enumerate(lines[:5] or ['Doppelklick zum Ändern']):
-            text(c,s+(' …' if i==4 and len(lines)>5 else ''),22,59+19*i,14,limit=w-44)
-def edit_note(*_):
-    dl=Gtk.Dialog(title='Notiz bearbeiten')
-    dl.add_buttons('Abbrechen',Gtk.ResponseType.CANCEL,'Speichern',Gtk.ResponseType.OK)
-    dl.set_default_size(360,220)
-    view=Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR,left_margin=12,right_margin=12,top_margin=12)
-    scroll=Gtk.ScrolledWindow()
-    scroll.add(view)
-    dl.get_content_area().pack_start(scroll,True,True,0)
-    buf=view.get_buffer()
-    if NOTE.exists(): buf.set_text(NOTE.read_text(errors='replace'))
-    dl.show_all()
-    if dl.run()==Gtk.ResponseType.OK: glass.write(NOTE,buf.get_text(*buf.get_bounds(),True))
-    dl.destroy()
+
+EVENTS=P/'termine.json'
+def events():
+    if not EVENTS.exists():return []
+    rows=json.loads(EVENTS.read_text())
+    if not isinstance(rows,list):raise ValueError()
+    for row in rows:
+        stamp,title=row
+        datetime.datetime.strptime(stamp,'%Y-%m-%d %H:%M')
+        if not isinstance(title,str):raise ValueError()
+    return sorted(rows)
+
+def save_events(rows):
+    glass.write(EVENTS,json.dumps(sorted(rows),ensure_ascii=False))
+
+def read_note():
+    return NOTE.read_text() if NOTE.exists() else ''
+
 def fresh(c):
     c.set_operator(cairo.OPERATOR_CLEAR)
     c.paint()
@@ -228,14 +229,124 @@ class Tile:
         w.connect('button-press-event',self.press)
         w.connect('motion-notify-event',self.move)
         w.connect('button-release-event',self.drop)
+        self.day=datetime.date.today()
+        self.editing=False
+        if key in ('note','calendar'):
+            w.set_accept_focus(True)
+            self.box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=4)
+            self.box.set_margin_top(43)
+            self.box.set_margin_bottom(20)
+            self.box.set_margin_start(20)
+            self.box.set_margin_end(20)
+            w.add(self.box)
+            css=Gtk.CssProvider()
+            css.load_from_data(b'window.evms-tile textview, window.evms-tile text, window.evms-tile viewport, window.evms-tile scrolledwindow {background: transparent; color: white; font-size: 14px;} window.evms-tile entry, window.evms-tile button {padding: 3px; min-height:22px; min-width:20px; font-size:13px;}')
+            w.get_style_context().add_class('evms-tile')
+            Gtk.StyleContext.add_provider_for_screen(w.get_screen(),css,700)
+            if key=='note':
+                self.view=Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
+                self.buf=self.view.get_buffer()
+                self.saved=read_note()
+                self.buf.set_text(self.saved)
+                self.buf.connect('changed',self.write_note)
+                self.scroll(self.view)
+            else:
+                self.box.set_no_show_all(True)
+                self.box.hide()
+    def scroll(self,child):
+        sw=Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
+        sw.add(child)
+        self.box.pack_start(sw,True,True,0)
+    def write_note(self,buf):
+        value=buf.get_text(*buf.get_bounds(),True)
+        if value==self.saved:return
+        try:
+            if read_note()!=self.saved:raise OSError()
+            glass.write(NOTE,value)
+            self.saved=value
+            self.error=False
+        except OSError:self.error=True
+        self.win.queue_draw()
+    def agenda(self,day):
+        self.day=day
+        self.editing=True
+        for child in self.box.get_children():child.destroy()
+        line=Gtk.Box(spacing=3)
+        self.when=Gtk.Entry(width_chars=5,max_width_chars=5,max_length=5,text='09:00')
+        self.title=Gtk.Entry(width_chars=5,max_width_chars=9,placeholder_text='Termin')
+        add=Gtk.Button(label='+')
+        add.set_tooltip_text('Termin speichern')
+        add.connect('clicked',self.add_event)
+        self.title.connect('activate',self.add_event)
+        for widget in (self.when,self.title,add):line.pack_start(widget,widget==self.title,True,0)
+        self.box.pack_start(line,False,False,0)
+        items=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=2)
+        self.scroll(items)
+        try:rows=events()
+        except (ValueError,OSError,TypeError):
+            rows=[]
+            self.title.set_placeholder_text('Lesefehler')
+        for row in rows:
+            stamp,title=row
+            if stamp[:10]!=day.isoformat():continue
+            line=Gtk.Box(spacing=3)
+            label=Gtk.Label(label=stamp[-5:]+'  '+title,xalign=0,ellipsize=3,max_width_chars=18)
+            label.override_color(Gtk.StateFlags.NORMAL,Gdk.RGBA(1,1,1,1))
+            label.set_tooltip_text(title)
+            line.pack_start(label,True,True,0)
+            remove=Gtk.Button(label='×')
+            remove.set_tooltip_text('Termin löschen')
+            remove.connect('clicked',self.remove_event,row)
+            line.pack_end(remove,False,False,0)
+            items.pack_start(line,False,False,0)
+        self.box.set_no_show_all(False)
+        self.box.show_all()
+        self.title.grab_focus()
+        self.win.queue_draw()
+    def add_event(self,*_):
+        title=self.title.get_text().strip()
+        if not title:self.title.grab_focus();return
+        try:hm=datetime.datetime.strptime(self.when.get_text(),'%H:%M').strftime('%H:%M')
+        except ValueError:
+            self.when.grab_focus();self.when.select_region(0,-1);return
+        row=[self.day.isoformat()+' '+hm,title]
+        try:
+            rows=events()
+            if row not in rows:save_events(rows+[row])
+        except (ValueError,OSError,TypeError):
+            self.error=True;self.win.queue_draw();return
+        self.error=False
+        self.agenda(self.day)
+    def remove_event(self,button,row):
+        if button.get_label()=='×':button.set_label('Löschen?');return
+        try:
+            rows=events()
+            rows.remove(row)
+            save_events(rows)
+        except (ValueError,OSError,TypeError):
+            button.set_label('Fehler');return
+        self.agenda(self.day)
     def press(self,w,e):
         if e.button==3:
             popup(e,[('Position zurücksetzen',lambda:commit(**{'pos_'+self.key:None})),('Widgets verwalten',settings)])
-        elif e.button==1:
-            if e.type==Gdk.EventType.DOUBLE_BUTTON_PRESS and self.key=='note':
-                self.drag=None
-                edit_note()
-            else:self.drag=(int(e.x),int(e.y))
+        elif e.button==1 and e.type==Gdk.EventType.BUTTON_PRESS:
+            if self.key=='note' and e.y>=40:
+                self.view.grab_focus();return False
+            if self.key=='calendar':
+                if self.editing and e.x<55 and e.y<42:
+                    self.editing=False;self.box.hide();self.box.set_no_show_all(True);w.queue_draw();return True
+                if not self.editing and e.y<42 and (e.x<50 or e.x>192):
+                    first=self.day.replace(day=1)
+                    self.day=(first+datetime.timedelta(days=-1 if e.x<50 else 32)).replace(day=1)
+                    w.queue_draw();return True
+                if e.y>=42:
+                    if not self.editing:
+                        i,j=int((e.x-16)//30),int((e.y-63)//21)
+                        weeks=calendar.Calendar().monthdayscalendar(self.day.year,self.day.month)
+                        if 0<=i<7 and 0<=j<len(weeks) and weeks[j][i]:self.agenda(self.day.replace(day=weeks[j][i]))
+                    return False
+            self.drag=(int(e.x),int(e.y))
         return True
     def move(self,w,e):
         if self.drag is not None and e.state & Gdk.ModifierType.BUTTON1_MASK:
@@ -245,7 +356,7 @@ class Tile:
         if self.drag is not None and e.button==1:
             xy=bound(int(e.x_root)-self.drag[0],int(e.y_root)-self.drag[1],*w.get_size(),rects())
             self.drag=None
-            commit(**{'pos_'+self.key:list(xy)})
+            commit(**{'pos_'+self.key:list(xy),'place_'+self.key:None})
             w.move(*xy)
             w.target=None
         return True
@@ -255,6 +366,9 @@ class Tile:
             self.win.hide()
             return
         self.data,self.usage,self.note=data,usage,note
+        if k=='note' and not getattr(self,'error',False) and self.saved!=note:
+            self.saved=note
+            self.buf.set_text(note)
         size=data.get('clockSize',105)
         wh={'clock':(int(size*(5.6 if data.get('seconds') else 3.75)),size+33+32*int(data.get('showDate',False))),
             'calendar':(242,211),'storage':(242,118),'note':(242,165)}[k]
@@ -282,8 +396,21 @@ class Tile:
             data=dict(self.data,_clockStamp=self.clock_stamp,_clockPrevious=self.clock_previous,
                       _clockProgress=ease((time.monotonic()-self.clock_started)/.42))
             self.paint(ctx,W,H,0,data,False,0,True)
-        else:card(ctx,self.key,W,H,datetime.date.today(),self.usage,self.note)
+        elif self.key=='calendar' and self.editing:
+            panel(ctx,5,4,W-10,H-11)
+            text(ctx,'‹   '+self.day.strftime('%d.%m.%Y'),22,32,16,bold=True)
+        else:
+            card(ctx,self.key,W,H,self.day,self.usage,self.note)
+            if self.key=='calendar':
+                try:days={r[0][:10] for r in events()}
+                except (ValueError,OSError,TypeError):days=set()
+                for j,week in enumerate(calendar.Calendar().monthdayscalendar(self.day.year,self.day.month)):
+                    for i,k in enumerate(week):
+                        if k and self.day.replace(day=k).isoformat() in days:
+                            ctx.set_source_rgb(1,.72,.26);ctx.arc(31+i*30,82+j*21,2,0,math.tau);ctx.fill()
+        if getattr(self,'error',False):text(ctx,'Speicherfehler',W-108,32,12,(1,.5,.5,1))
         draw_shaped(w,c,image)
+        if w.get_child() and w.get_child().get_visible():w.propagate_draw(w.get_child(),c)
         return True
 def order(d):
     v=d.get('order')
@@ -1160,7 +1287,7 @@ class Desktop:
                 if self.dock.running:panel_cmd(True)
             self.dock=None
         du=shutil.disk_usage(Path.home())
-        note=NOTE.read_text(errors='replace')[:1024] if NOTE.exists() else ''
+        note=read_note()
         for t in self.tiles:t.update(data,d,rs,(du.total,du.free),note)
 def page(center):
     center.page('Widgets')
@@ -1172,10 +1299,9 @@ def page(center):
         box.set_active(enabled(d,k))
         boxes[k]=box
         center.box.add(box)
-    dimensions=Gtk.ComboBoxText()
-    for px,title in [(0,'Uhr nach Design'),(76,'Kompakt'),(105,'Groß'),(138,'Extra groß')]:
-        dimensions.append(str(px),title)
-    dimensions.set_active_id(str(d.get('localSize',0)))
+    dimensions=Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL,40,180,1)
+    dimensions.set_value(d.get('localSize') or 105)
+    dimensions.set_tooltip_text('Größe der Uhr in Pixeln')
     row=Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL,spacing=15)
     row.pack_start(dimensions,True,True,0)
     seconds=Gtk.CheckButton(label='Sekunden')
@@ -1194,7 +1320,7 @@ def page(center):
     def apply():
         options={k:box.get_active() for k,box in boxes.items()}
         if side.get_active_id()!=load().get('side','main'):options.update({'pos_'+k:None for k in NAMES})
-        commit(localSize=int(dimensions.get_active_id() or '0'),seconds=seconds.get_active(),side=side.get_active_id(),sleep=int(delay.get_active_id() or '120'),**options)
+        commit(localSize=int(dimensions.get_value()),seconds=seconds.get_active(),side=side.get_active_id(),sleep=int(delay.get_active_id() or '120'),**options)
     center.action('Anwenden',apply)
     center.action('Anordnung zurücksetzen',lambda:commit(order=ORDER,**{'pos_'+k:None for k in NAMES}))
 def signalpath():
@@ -1208,16 +1334,35 @@ def curtain():
     GLib.timeout_add_seconds(10,lambda:(Gtk.main_quit(),False)[1])
     start=time.monotonic()
     windows=[]
+    rs=rects()
+    if not rs:return
+    main=primary(rs,load().get('side'))
+    try:logo=cairo.ImageSurface.create_from_png('/usr/share/plymouth/themes/evms/mark.png')
+    except (OSError,cairo.Error):logo=None
     def draw(w,c):
+        if not w.main:
+            c.set_source_rgb(0,0,0);c.paint()
+            return True
+        c.set_source_rgb(1,1,1);c.paint()
+        W,H=w.get_allocated_width(),w.get_allocated_height()
+        size=clamp(H//12,24,94)
         c.set_source_rgb(0,0,0)
-        c.paint()
+        if logo is not None:
+            c.save()
+            scale=round(.9*size)/logo.get_width()
+            c.translate(W/2-logo.get_width()*scale/2,H*.44-logo.get_height()*scale/2)
+            c.scale(scale,scale);c.mask_surface(logo,0,0);c.restore()
+        angle=(time.monotonic()-start)*4
+        c.set_line_width(max(2,size*.035));c.set_line_cap(cairo.LINE_CAP_ROUND)
+        c.arc(W/2,H*.44+size*1.34,size*.14,angle,angle+4.6);c.stroke()
         return True
-    for a,b,W,H in rects():
+    for a,b,W,H in rs:
         w=Gtk.Window(type=Gtk.WindowType.POPUP)
         w.set_accept_focus(False)
         w.set_focus_on_map(False)
         w.set_app_paintable(True)
         w.set_keep_above(True)
+        w.main=(a,b,W,H)==main
         w.connect('draw',draw)
         w.set_default_size(W,H)
         w.move(a,b)
@@ -1232,6 +1377,7 @@ def curtain():
             if marker.exists():finish=now+.25
             elif now-start>8:finish=now
         for w in windows:
+            if w.main:w.queue_draw()
             if finish is None:
                 if hasattr(w.get_window(),'raise_'):w.get_window().raise_()
             elif now>=finish:
