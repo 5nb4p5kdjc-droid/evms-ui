@@ -54,12 +54,24 @@ jobs:
                   c.refresh_office()
                   assert all(b.get_sensitive() for b in c.office_buttons)
                   for kind,name,desc,flag,_ in surface.OFFICE_APPS:
-                      assert surface.office_args(kind)==["onlyoffice-desktopeditors","--new:"+flag]
+                      assert surface.office_args(kind)==(["onlyoffice-desktopeditors","--new:"+flag] if flag else ["/usr/bin/evms-center","--office-notes"])
                       icon=cairo.ImageSurface.create_from_png(io.BytesIO(surface.office_icon(kind)))
                       assert icon.get_width()==96 and icon.get_height()==96
-                  assert surface.office_shortcuts(True)==6
+                  assert surface.office_shortcuts(True)==8
                   assert surface.office_shortcuts(True)==0
-                  assert len(list(desktop.glob("*.desktop")))==3
+                  assert len(list(desktop.glob("*.desktop")))==4
+              with patch.object(surface,"office_command",return_value=None):
+                  c.refresh_office()
+                  assert c.note_button.get_sensitive() and not any(b.get_sensitive() for b in c.office_buttons)
+              note_path=p/"test-notes.json"
+              notes=api["NoteStore"](note_path)
+              entry=notes.add();entry["title"]="Testnotiz";entry["body"]="Offline gespeichert";notes.save()
+              assert api["NoteStore"](note_path).get(entry["id"])["body"]=="Offline gespeichert"
+              window=api["NoteWindow"](notes)
+              assert window.title_entry.get_text()=="Testnotiz"
+              window.buffer.set_text("Bearbeitet");assert window.flush()
+              assert api["NoteStore"](note_path).get(entry["id"])["body"]=="Bearbeitet"
+              window.hide()
               notch=api["Island"]()
               notch.advance(8,dict(troll=True,greetingSeconds=5),0)
               assert notch.hit(notch.width/2,notch.height/2)==0 and notch.hit(-1,10) is None

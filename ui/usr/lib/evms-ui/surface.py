@@ -411,15 +411,17 @@ def pinned():
     return result
 # Local ONLYOFFICE Desktop Editors integration; no network or elevated actions here.
 OFFICE_APPS=(
-    ('writer','EVMS Writer','Textdokument · DOCX','word',(.12,.39,.78)),
-    ('sheets','EVMS Sheets','Tabelle · XLSX','cell',(.10,.51,.36)),
-    ('slides','EVMS Slides','Präsentation · PPTX','slide',(.81,.31,.12)),
+    ('writer','EVMS Write','Textdokument · DOCX','word',(.08,.33,.79)),
+    ('sheets','EVMS XSheet','Tabelle · XLSX','cell',(.08,.52,.25)),
+    ('slides','EVMS Present','Präsentation · PPTX','slide',(.83,.23,.08)),
+    ('note','EVMS Note','Lokale Notizen',None,(.55,.16,.71)),
 )
 def office_command():
     return next((name for name in ('onlyoffice-desktopeditors','desktopeditors') if shutil.which(name)),None)
 def office_args(kind):
     entry=next((x for x in OFFICE_APPS if x[0]==kind),None)
     if entry is None:raise ValueError('Unbekannte Office-Anwendung.')
+    if kind=='note':return ['/usr/bin/evms-center','--office-notes']
     cmd=office_command()
     if not cmd:raise ValueError('ONLYOFFICE fehlt. Öffne EVMS-Zentrale → Office, um es zu installieren.')
     return [cmd,'--new:'+entry[3]]
@@ -427,74 +429,61 @@ def office_launch(kind):
     sp.Popen(office_args(kind))
 def office_menu():
     sp.Popen(['/usr/bin/evms-center','--office-page'])
-def office_icon(kind, size=96):
-    # Original EVMS glass-like monograms, inspired by classic desktop icon materials.
+def office_icon(kind,size=96):
+    # Original EVMS retro enamel tiles: all four rounded corners, two-zone layout.
     _,_,_,_,rgb=next(x for x in OFFICE_APPS if x[0]==kind)
-    surf=cairo.ImageSurface(cairo.FORMAT_ARGB32,size,size)
-    c=cairo.Context(surf); c.scale(size/96,size/96)
-    def shade(k,add=0): return tuple(max(0,min(1,x*k+add)) for x in rgb)
-    def rounded(x,y,w,h,r):glass.outline(c,x,y,w,h,r)
-    # Soft layered shadow and thick rounded enamel body.
-    for i,alpha in ((5,.04),(3,.08),(1,.15)):
-        rounded(7-i,10-i,82+2*i,80+2*i,27+i)
-        c.set_source_rgba(0,.015,.045,alpha); c.fill()
-    rounded(6,5,84,86,28)
-    c.set_source_rgb(*shade(.55)); c.fill()
-    rounded(6,4,84,82,28)
-    base=cairo.LinearGradient(8,3,85,89)
-    base.add_color_stop_rgb(0,*shade(1.05,.30))
-    base.add_color_stop_rgb(.26,*shade(1.12,.10))
-    base.add_color_stop_rgb(.66,*shade(.91,.02))
-    base.add_color_stop_rgb(1,*shade(.62))
-    c.set_source(base);c.fill_preserve();c.clip()
-    glint=cairo.RadialGradient(25,1,1,28,5,67)
-    glint.add_color_stop_rgba(0,1,1,1,.42);glint.add_color_stop_rgba(1,1,1,1,0)
-    c.set_source(glint);c.paint()
-    c.reset_clip()
-    rounded(7,5,82,80,27); c.set_line_width(1.15)
-    edge=cairo.LinearGradient(0,5,0,85)
-    edge.add_color_stop_rgba(0,1,1,1,.72);edge.add_color_stop_rgba(.48,1,1,1,.16);edge.add_color_stop_rgba(1,0,0,0,.24)
-    c.set_source(edge);c.stroke()
-    # Luminous inset seal with a raised, tactile monogram; a different geometric silhouette from Microsoft marks.
-    c.arc(43,42,26,0,math.tau)
-    seal=cairo.LinearGradient(19,15,66,73)
-    seal.add_color_stop_rgba(0,1,1,1,.22);seal.add_color_stop_rgba(.6,1,1,1,.035);seal.add_color_stop_rgba(1,0,0,0,.13)
-    c.set_source(seal);c.fill_preserve();c.set_source_rgba(1,1,1,.20);c.set_line_width(.9);c.stroke()
-    c.set_line_width(7.5);c.set_line_cap(cairo.LINE_CAP_ROUND);c.set_line_join(cairo.LINE_JOIN_ROUND)
+    surf=cairo.ImageSurface(cairo.FORMAT_ARGB32,size,size);c=cairo.Context(surf);c.scale(size/96,size/96)
+    def shade(k,add=0):return tuple(max(0,min(1,x*k+add)) for x in rgb)
+    def box(x,y,w,h,r):glass.outline(c,x,y,w,h,r)
+    for i,alpha in ((4,.04),(2,.08),(0,.14)):
+        box(7-i,10-i,82+2*i,80+2*i,16+i);c.set_source_rgba(0,.01,.05,alpha);c.fill()
+    box(6,5,84,86,17);c.set_source_rgb(*shade(.62));c.fill()
+    box(6,4,84,84,17)
+    rim=cairo.LinearGradient(8,3,83,90);rim.add_color_stop_rgb(0,*shade(1.2,.18));rim.add_color_stop_rgb(.45,*shade(1,.02));rim.add_color_stop_rgb(1,*shade(.63))
+    c.set_source(rim);c.fill()
+    box(10,8,76,76,13)
+    paper=cairo.LinearGradient(0,8,0,84);paper.add_color_stop_rgb(0,1,1,1);paper.add_color_stop_rgb(.53,*shade(.17,.82));paper.add_color_stop_rgb(1,*shade(.28,.65));c.set_source(paper);c.fill_preserve();c.clip()
+    # The right-hand strip is separate, not an overlapping reproduction of the commercial logo.
+    c.rectangle(61,8,25,76)
+    strip=cairo.LinearGradient(0,8,0,84);strip.add_color_stop_rgb(0,*shade(.65,.39));strip.add_color_stop_rgb(.48,*shade(1,.06));strip.add_color_stop_rgb(1,*shade(.66));c.set_source(strip);c.fill()
+    c.rectangle(60,8,1.4,76);c.set_source_rgba(1,1,1,.75);c.fill()
+    c.reset_clip();box(10,8,76,76,13);c.set_source_rgba(1,1,1,.85);c.set_line_width(.9);c.stroke()
+    # Distinct hand-built glyphs, generous rounded endpoints and a small typographic shadow.
     def monogram():
         if kind=='writer':
-            c.move_to(21,27);c.line_to(29,55);c.line_to(41,32);c.line_to(53,55);c.line_to(62,27)
+            c.move_to(16,28);c.line_to(24,62);c.line_to(35,39);c.line_to(45,62);c.line_to(53,28)
         elif kind=='sheets':
-            c.move_to(27,26);c.line_to(57,56);c.move_to(57,26);c.line_to(27,56)
+            c.move_to(19,28);c.line_to(51,62);c.move_to(51,28);c.line_to(19,62)
+        elif kind=='slides':
+            c.move_to(23,62);c.line_to(23,28);c.line_to(38,28);c.curve_to(57,28,57,46,38,46);c.line_to(23,46)
         else:
-            c.move_to(30,57);c.line_to(30,27);c.line_to(46,27)
-            c.curve_to(62,27,62,44,46,44);c.line_to(30,44)
-    c.save();c.translate(0,2);c.set_source_rgba(0,.02,.08,.28);monogram();c.stroke();c.restore()
-    ink=cairo.LinearGradient(0,25,0,60);ink.add_color_stop_rgb(0,1,1,1);ink.add_color_stop_rgb(1,.83,.94,1)
-    c.set_source(ink);monogram();c.stroke()
-    # Small secondary badge conveys the file type without sharing the original Office logo geometry.
-    rounded(55,56,29,25,9);c.set_source_rgba(.02,.06,.12,.19);c.fill()
-    rounded(55,54,29,25,9)
-    mini=cairo.LinearGradient(0,54,0,79);mini.add_color_stop_rgb(0,1,1,1);mini.add_color_stop_rgb(1,.83,.90,.96)
-    c.set_source(mini);c.fill_preserve();c.set_source_rgba(1,1,1,.8);c.set_line_width(.7);c.stroke()
-    c.set_source_rgb(*shade(.80));c.set_line_width(1.8);c.set_line_cap(cairo.LINE_CAP_ROUND)
+            c.move_to(20,62);c.line_to(20,28);c.line_to(51,62);c.line_to(51,28)
+    c.set_line_width(7.7);c.set_line_join(cairo.LINE_JOIN_ROUND);c.set_line_cap(cairo.LINE_CAP_ROUND)
+    c.save();c.translate(0,1.2);c.set_source_rgba(1,1,1,.7);monogram();c.stroke();c.restore()
+    ink=cairo.LinearGradient(0,26,0,65);ink.add_color_stop_rgb(0,*shade(1.12));ink.add_color_stop_rgb(1,*shade(.63));c.set_source(ink);monogram();c.stroke()
+    # Small white app-type vignette within the vertical strip.
+    box(64.5,35,18,24,5);c.set_source_rgba(1,1,1,.96);c.fill()
+    c.set_source_rgb(*shade(.78));c.set_line_width(1.5)
     if kind=='writer':
-        for y,w in ((61,13),(66,13),(71,9)):
-            c.move_to(63,y);c.line_to(63+w,y)
+        for y,w in ((41,10),(46,10),(51,7)):
+            c.move_to(68.5,y);c.line_to(68.5+w,y)
         c.stroke()
     elif kind=='sheets':
-        for x in (63,69,75):c.move_to(x,60);c.line_to(x,73)
-        for y in (60,66,73):c.move_to(63,y);c.line_to(75,y)
+        for x in (68,73.5,79):c.move_to(x,40);c.line_to(x,54)
+        for y in (40,47,54):c.move_to(68,y);c.line_to(79,y)
+        c.stroke()
+    elif kind=='slides':
+        c.move_to(68,53);c.line_to(79,53);c.stroke()
+        for x,y in ((69,47),(73.5,41),(78,45)):
+            c.move_to(x,51);c.line_to(x,y)
         c.stroke()
     else:
-        c.move_to(63,71);c.line_to(75,71);c.stroke()
-        for x,y in ((64,66),(69,62),(74,64)):
-            c.move_to(x,69);c.line_to(x,y)
+        c.move_to(69,40);c.line_to(69,54);c.stroke()
+        for y in (42,47,52):c.move_to(72,y);c.line_to(79,y)
         c.stroke()
     buf=io.BytesIO();surf.write_to_png(buf);return buf.getvalue()
 def office_shortcuts(on_desktop=False):
     cmd=office_command()
-    if not cmd:raise ValueError('Bitte zuerst ONLYOFFICE Desktop Editors installieren.')
     icon_dir=P/'office-icons'
     icon_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
     menu_dir=Path(GLib.get_user_data_dir())/'applications'
@@ -512,10 +501,12 @@ def office_shortcuts(on_desktop=False):
         return True
     count=0
     for kind,name,desc,flag,_ in OFFICE_APPS:
+        if kind!='note' and not cmd:continue
+        command=office_args(kind)
         asset=icon_dir/(kind+'.png')
         create(asset,office_icon(kind),0o644)
         icon_value=str(asset).replace('\\','\\\\').replace('\n','\\n').replace('\r','\\r').replace('\t','\\t')
-        data=("[Desktop Entry]\nType=Application\n"+f"Name={name}\nComment={desc} mit ONLYOFFICE\nExec={cmd} --new:{flag}\nTryExec={cmd}\nIcon={icon_value}\nTerminal=false\nCategories=Office;\n").encode('utf-8')
+        data=("[Desktop Entry]\nType=Application\n"+f"Name={name}\nComment={desc}{' mit ONLYOFFICE' if flag else ''}\nExec={' '.join(command)}\nTryExec={command[0]}\nIcon={icon_value}\nTerminal=false\nCategories=Office;\n").encode('utf-8')
         for target in targets:
             target.mkdir(parents=True,exist_ok=True)
             count+=create(target/('evms-office-'+kind+'.desktop'),data,0o755 if target!=menu_dir else 0o644)
@@ -672,8 +663,8 @@ class Dock:
     def press(self,w,e):
         if e.button==3:
             actions=[('EVMS-Zentrale',settings),('Alle Anwendungen',lambda:sp.Popen(['xfce4-appfinder'])),('EVMS Office',office_menu)]
-            if office_command():
-                actions.extend((name,lambda k=kind:office_launch(k)) for kind,name,*_ in OFFICE_APPS)
+            ready=bool(office_command())
+            actions.extend((name,lambda k=kind:office_launch(k)) for kind,name,*_ in OFFICE_APPS if kind=='note' or ready)
             actions.extend(((t.get_name() or 'Fenster')[:55],lambda t=t:self.activate(t)) for t in self.tasks)
             actions.append(('Abmelden oder ausschalten',lambda:sp.Popen(['xfce4-session-logout'])))
             popup(e,actions)

@@ -20,6 +20,6 @@ Zur lokalen Paketprüfung im Projektverzeichnis mit Python 3 und dpkg-dev `pytho
 
 ## EVMS Office
 
-Unter **EVMS-Zentrale → Office** die offiziellen ONLYOFFICE Desktop Editors als Linux-DEB herunterladen und lokal mit GDebi installieren. Die drei EVMS-Verknüpfungen werden auf Wunsch im Anwendungsmenü und auf dem Desktop angelegt. Das Dock-Kontextmenü öffnet die Office-Zentrale und bei installiertem Editor die drei Dokumenttypen. ONLYOFFICE bleibt ein eigenständiges Programm; das signierte UI-Update installiert keine Fremdsoftware und ändert keine Dateizuordnungen.
+Unter **EVMS-Zentrale → Office** die offiziellen ONLYOFFICE Desktop Editors als Linux-DEB herunterladen und lokal mit GDebi installieren. Die vier EVMS-Verknüpfungen werden auf Wunsch im Anwendungsmenü und auf dem Desktop angelegt. Das Dock-Kontextmenü öffnet die Office-Zentrale und bei installiertem Editor die drei Dokumenttypen. EVMS Note steht unabhängig von ONLYOFFICE zur Verfügung: eigene lokale Notizen mit Titeln, Suche, automatischem Speichern und bestätigtem Löschen. Das Notizbuch bleibt im Benutzerprofil. ONLYOFFICE bleibt ein eigenständiges Programm; das signierte UI-Update installiert keine Fremdsoftware und ändert keine Dateizuordnungen.
 
 Nach der Anmeldebegrüßung zeigt die Notch ausschließlich einen roten Ausschaltknopf. Ein Klick öffnet eine Bestätigung, anschließend wird regulär über die Xfce-Sitzung heruntergefahren.

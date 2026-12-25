@@ -1,12 +1,12 @@
 #!/usr/bin/python3
 """EVMS 2.3 – persönliche Xfce-Sitzung"""
-import sys, os, re, time, math, json, tempfile, subprocess as sp
+import sys, os, re, time, math, json, tempfile, uuid, subprocess as sp
 from pathlib import Path
 from functools import lru_cache
 import gi, cairo
 gi.require_version("Gtk","3.0")
 gi.require_version("Gdk","3.0")
-from gi.repository import Gtk, Gdk, GLib, GdkPixbuf
+from gi.repository import Gtk, Gdk, GLib, GdkPixbuf, Pango
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import channel, surface
 def validwall(key):
@@ -427,7 +427,7 @@ class Center(Gtk.Window):
     def office_page(self):
         self.page("Office")
         self.office_index=self.tabs.get_n_pages()-1
-        self.note("EVMS Office · powered by ONLYOFFICE. Lokal arbeiten, ohne Cloud-Konto oder Abo.")
+        self.note("EVMS Office · Write, XSheet und Present mit ONLYOFFICE. EVMS Note arbeitet eigenständig und offline. Kein Cloud-Konto erforderlich.")
         self.office_status=Gtk.Label(xalign=0)
         self.box.add(self.office_status)
         self.office_buttons=[]
@@ -443,20 +443,20 @@ class Center(Gtk.Window):
                 except (OSError,ValueError) as err:self.dialog(str(err))
             button.connect("clicked",launch_office)
             self.box.add(button)
-            self.office_buttons.append(button)
+            if kind=="note":self.note_button=button
+            else:self.office_buttons.append(button)
         self.action("ONLYOFFICE von der offiziellen Website herunterladen",lambda:self.launch("xdg-open","https://www.onlyoffice.com/download-desktop.aspx"))
         self.action("Heruntergeladenes ONLYOFFICE-DEB installieren …",self.install_office)
         self.note("Wähle für den Intel-Mac mit Debian 13 die Linux-Version im DEB-Format (amd64). Die Installation fragt nach Administratorrechten.")
         if active():
             self.action("Symbole ins Anwendungsmenü und auf den Desktop legen",self.add_office_shortcuts)
-            self.office_buttons.append(self.box.get_children()[-1])
             self.note("Die Verknüpfungen verwenden eigene EVMS-Symbole. Vorhandene Dateien und Standardprogramme bleiben unverändert.")
         self.refresh_office()
         GLib.timeout_add_seconds(3,self.refresh_office)
 
     def refresh_office(self):
         ready=bool(surface.office_command())
-        self.office_status.set_text("ONLYOFFICE ist installiert." if ready else "ONLYOFFICE ist noch nicht installiert.")
+        self.office_status.set_text("ONLYOFFICE ist installiert." if ready else "ONLYOFFICE fehlt noch. EVMS Note ist bereits verfügbar.")
         for button in self.office_buttons:button.set_sensitive(ready)
         return True
 
@@ -474,7 +474,8 @@ class Center(Gtk.Window):
     def add_office_shortcuts(self):
         if not active():raise ValueError("Bitte zuerst bei EVMS anmelden.")
         num=surface.office_shortcuts(on_desktop=True)
-        self.dialog(f"{num} neue Verknüpfung(en) angelegt. Bestehende Verknüpfungen wurden nicht überschrieben. Xfce fragt eventuell beim ersten Start nach Vertrauen.")
+        extra="\nNach der ONLYOFFICE-Installation kannst du die übrigen Symbole auf dieselbe Weise ergänzen." if not surface.office_command() else ""
+        self.dialog(f"{num} neue Verknüpfung(en) angelegt. Bestehende Verknüpfungen wurden nicht überschrieben. Xfce fragt eventuell beim ersten Start nach Vertrauen."+extra)
 
     def toggle_program(self,*args):
         path=PROFILE/".program-pause"
@@ -609,6 +610,122 @@ class Center(Gtk.Window):
         if self.dialog(f"{package} von {old} auf {version} aktualisieren?\nNur fortfahren, wenn du der Quelle vertraust. GDebi öffnet die Paketinstallation.",True):
             self.launch("gdebi-gtk",str(path))
 
+class NoteStore:
+    """Private local note collection; corrupt input is never silently overwritten."""
+    def __init__(self,path=None):
+        self.path=Path(path) if path is not None else PROFILE/"office-notes.json"
+        try: self.items=json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:self.items=[]
+        if not isinstance(self.items,list):raise ValueError("Die Notizdatei hat ein unbekanntes Format.")
+        seen=set()
+        for note in self.items:
+            if not isinstance(note,dict) or set(note)!={"id","title","body"} or not all(isinstance(v,str) for v in note.values()) or note["id"] in seen:
+                raise ValueError("Die Notizdatei ist beschädigt. Sie wurde nicht verändert.")
+            seen.add(note["id"])
+    def add(self):
+        note={"id":uuid.uuid4().hex,"title":"Neue Notiz","body":""}
+        self.items.insert(0,note)
+        return note
+    def get(self,key):return next((n for n in self.items if n["id"]==key),None)
+    def remove(self,key):self.items=[n for n in self.items if n["id"]!=key]
+    def save(self):
+        self.path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+        store(self.path,json.dumps(self.items,ensure_ascii=False,indent=2)+"\n")
+
+class NoteWindow(Gtk.Window):
+    def __init__(self,notes):
+        super().__init__(title="EVMS Note")
+        self.notes=notes;self.selected=None;self.loading=False;self.pending=0;self.dirty=False
+        self.set_default_size(850,560);self.set_position(Gtk.WindowPosition.CENTER)
+        header=Gtk.HeaderBar(title="EVMS Note",subtitle="Lokales Notizbuch",show_close_button=True)
+        self.set_titlebar(header)
+        create=Gtk.Button(label="Neue Notiz");create.connect("clicked",self.add_note);header.pack_start(create)
+        save=Gtk.Button(label="Speichern");save.connect("clicked",lambda *_:self.flush());header.pack_end(save)
+        outer=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=0);self.add(outer)
+        paned=Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL);outer.pack_start(paned,True,True,0)
+        side=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=8);side.set_border_width(12);side.set_size_request(230,-1);paned.pack1(side,False,False)
+        self.search=Gtk.SearchEntry();self.search.set_placeholder_text("Notizen suchen");side.pack_start(self.search,False,False,0)
+        self.rows=Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        self.rows.set_filter_func(self.matches);self.rows.connect("row-selected",self.choose)
+        scroll=Gtk.ScrolledWindow();scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC);scroll.add(self.rows);side.pack_start(scroll,True,True,0)
+        self.search.connect("search-changed",lambda *_:self.rows.invalidate_filter())
+        self.delete=Gtk.Button(label="Notiz löschen");self.delete.connect("clicked",self.delete_note);side.pack_end(self.delete,False,False,0)
+        edit=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=12);edit.set_border_width(18);paned.pack2(edit,True,True)
+        self.title_entry=Gtk.Entry(max_length=120,placeholder_text="Titel deiner Notiz");edit.pack_start(self.title_entry,False,False,0)
+        self.text_view=Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR,left_margin=12,right_margin=12,top_margin=12,bottom_margin=12)
+        self.buffer=self.text_view.get_buffer();text_scroll=Gtk.ScrolledWindow();text_scroll.add(self.text_view);edit.pack_start(text_scroll,True,True,0)
+        self.status=Gtk.Label(label="Nur auf diesem Rechner gespeichert",xalign=0);edit.pack_start(self.status,False,False,0)
+        self.title_entry.connect("changed",self.changed);self.buffer.connect("changed",self.changed)
+        self.connect("delete-event",self.close);self.connect("destroy",Gtk.main_quit)
+        self.reload(self.notes.items[0]["id"] if self.notes.items else None);self.show_all()
+    def matches(self,row):
+        query=self.search.get_text().casefold();note=self.notes.get(row.note_id)
+        return not query or bool(note and query in (note["title"]+" "+note["body"]).casefold())
+    def reload(self,key=None):
+        self.loading=True
+        for row in self.rows.get_children():self.rows.remove(row)
+        chosen=None
+        for note in self.notes.items:
+            row=Gtk.ListBoxRow();row.note_id=note["id"]
+            row.text=Gtk.Label(label=note["title"] or "Ohne Titel",xalign=0);row.text.set_ellipsize(Pango.EllipsizeMode.END);row.text.set_margin_top(10);row.text.set_margin_bottom(10);row.text.set_margin_start(10);row.text.set_margin_end(10)
+            row.add(row.text);self.rows.add(row)
+            if row.note_id==key:chosen=row
+        self.rows.show_all();self.rows.invalidate_filter();self.rows.select_row(chosen)
+        self.loading=False;self.show_note(key)
+    def show_note(self,key):
+        note=self.notes.get(key);self.loading=True;self.selected=key if note else None
+        self.title_entry.set_text(note["title"] if note else "");self.buffer.set_text(note["body"] if note else "")
+        for w in (self.title_entry,self.text_view,self.delete):w.set_sensitive(note is not None)
+        self.loading=False
+    def choose(self,_,row):
+        if self.loading or row is None:return
+        if not self.flush():
+            self.loading=True
+            previous=next((x for x in self.rows.get_children() if x.note_id==self.selected),None)
+            self.rows.select_row(previous);self.loading=False
+            return
+        self.show_note(row.note_id)
+    def changed(self,*_):
+        if self.loading or not self.selected:return
+        note=self.notes.get(self.selected)
+        note["title"]=self.title_entry.get_text();note["body"]=self.buffer.get_text(self.buffer.get_start_iter(),self.buffer.get_end_iter(),True)
+        for row in self.rows.get_children():
+            if row.note_id==self.selected:row.text.set_text(note["title"] or "Ohne Titel");break
+        self.dirty=True;self.status.set_text("Speichere …")
+        if self.pending:GLib.source_remove(self.pending)
+        self.pending=GLib.timeout_add(450,self.autosave)
+    def autosave(self):self.pending=0;self.flush();return False
+    def flush(self):
+        if self.pending:GLib.source_remove(self.pending);self.pending=0
+        if not self.dirty:return True
+        try:self.notes.save()
+        except OSError as err:self.status.set_text("Speichern fehlgeschlagen: "+str(err));return False
+        self.dirty=False;self.status.set_text("Lokal gespeichert · "+time.strftime("%H:%M"));return True
+    def add_note(self,*_):
+        if not self.flush():return
+        self.search.set_text("");n=self.notes.add();self.dirty=True;self.reload(n["id"]);self.flush();self.title_entry.grab_focus();self.title_entry.select_region(0,-1)
+    def delete_note(self,*_):
+        if not self.selected or not self.flush():return
+        msg=Gtk.MessageDialog(transient_for=self,modal=True,message_type=Gtk.MessageType.QUESTION,buttons=Gtk.ButtonsType.YES_NO,text="Diese Notiz endgültig löschen?")
+        msg.set_default_response(Gtk.ResponseType.NO);answer=msg.run();msg.destroy()
+        if answer!=Gtk.ResponseType.YES:return
+        before=self.notes.items;key=self.selected;self.notes.remove(key);self.dirty=True
+        if not self.flush():self.notes.items=before;self.dirty=False;return
+        self.reload(self.notes.items[0]["id"] if self.notes.items else None)
+    def close(self,*_):return not self.flush()
+
+def open_notes():
+    import fcntl
+    PROFILE.mkdir(mode=0o700,parents=True,exist_ok=True)
+    with (PROFILE/"office-notes.lock").open("a") as lock:
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            msg=Gtk.MessageDialog(text="EVMS Note ist bereits geöffnet.",buttons=Gtk.ButtonsType.OK);msg.run();msg.destroy();return
+        try:notes=NoteStore()
+        except (OSError,ValueError) as err:
+            msg=Gtk.MessageDialog(text="Notizen können nicht geladen werden: "+str(err),buttons=Gtk.ButtonsType.OK);msg.run();msg.destroy();return
+        window=NoteWindow(notes);Gtk.main()
+
 if __name__=="__main__":
     if sys.argv[1:]==["--enable-updates"] and active():
         if not CONF.exists():
@@ -628,6 +745,7 @@ if __name__=="__main__":
         sys.exit(0 if wallpaper(sys.argv[2]) else 1)
     elif sys.argv[1:] in (["--widgets"],["--widgets","--refresh"]):
         if active(): widgets()
+    elif sys.argv[1:]==["--office-notes"]:open_notes()
     elif len(sys.argv)==1 or sys.argv[1:] in (["--widgets-page"],["--office-page"]):
         center=Center()
         if active() and sys.argv[1:]==["--widgets-page"]:center.tabs.set_current_page(1)
