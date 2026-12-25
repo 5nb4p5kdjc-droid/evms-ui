@@ -525,7 +525,31 @@ def office_pin(kind):
     loader.write(office_icon(kind));loader.close()
     return name,loader.get_pixbuf(),None
 
+OLD_OFFICE_NAMES={'writer':'EVMS Write','sheets':'EVMS XSheet','slides':'EVMS Present'}
+
+def replace_factory_link(target,old,new):
+    if target.is_symlink() or not target.is_file() or target.stat().st_size!=len(old):return False
+    if target.read_bytes()!=old:return False
+    mode=target.stat().st_mode & 0o777
+    glass.write(target,new)
+    target.chmod(mode)
+    return True
+
+def desktop_icons():
+    # The EVMS session has a private Xfconf profile. Leave trash, volumes,
+    # normal desktop files and their positions untouched.
+    for key in ('show-filesystem','show-home'):
+        prop='/desktop-icons/file-icons/'+key
+        sp.run(['/usr/bin/xfconf-query','-c','xfce4-desktop','-p',prop,'-n','-t','bool','-s','false'],
+               check=True,timeout=4,capture_output=True)
+
 def migrate_panel_office():
+    folder='xfce4/panel/launcher-3/3.desktop'
+    default=BASE/'defaults'/folder
+    if default.is_file():
+        orig=default.read_bytes()
+        if b'Name=Dateien' in orig:
+            replace_factory_link(P/folder,orig,orig.replace(b'Name=Dateien',b'Name=Ordner System'))
     # Only replace unmodified EVMS factory links in this user's Xfce profile.
     for key,kind in OFFICE_PINS.items():
         rel='xfce4/panel/launcher-'+key+'/'+key+'.desktop'
@@ -533,13 +557,14 @@ def migrate_panel_office():
         default=BASE/'defaults'/rel
         source=Path(GLib.get_user_data_dir())/'applications'/('evms-office-'+kind+'.desktop')
         if not source.is_file() or not target.is_file() or target.is_symlink() or not default.is_file():continue
-        if target.read_bytes()!=default.read_bytes():continue
         if b'go.microsoft.com/fwlink' not in default.read_bytes():continue
         name=next(row[1] for row in OFFICE_APPS if row[0]==kind)
         f=GLib.KeyFile.new()
         for field,value in [('Type','Application'),('Name',name),('Icon',str(P/'office-icons'/(kind+'.png'))),('Exec','/usr/bin/evms-center --office-launch '+kind)]:
             f.set_string('Desktop Entry',field,value)
-        glass.write(target,f.to_data()[0])
+        new=f.to_data()[0].encode()
+        old=new.replace(('Name='+name).encode(),('Name='+OLD_OFFICE_NAMES[kind]).encode())
+        if not replace_factory_link(target,old,new):replace_factory_link(target,default.read_bytes(),new)
 
 def ease(t):
     t=clamp(t,0.,1.)
@@ -714,6 +739,7 @@ def pinned():
         f=GLib.KeyFile.new()
         f.load_from_file(str(file),GLib.KeyFileFlags.NONE)
         name=f.get_locale_string('Desktop Entry','Name',None)
+        if k=='3' and name=='Dateien':name='Ordner System'
         try:app=Gio.DesktopAppInfo.new_from_filename(str(file))
         except TypeError:app=None
         ico=icon(f.get_string('Desktop Entry','Icon'))
@@ -722,9 +748,9 @@ def pinned():
     return result
 # Local ONLYOFFICE Desktop Editors integration; no network or elevated actions here.
 OFFICE_APPS=(
-    ('writer','EVMS Write','Textdokument · DOCX','word',(.08,.33,.79)),
-    ('sheets','EVMS XSheet','Tabelle · XLSX','cell',(.08,.52,.25)),
-    ('slides','EVMS Present','Präsentation · PPTX','slide',(.83,.23,.08)),
+    ('writer','Schreiben','Textdokument · DOCX','word',(.08,.33,.79)),
+    ('sheets','Tabelle','Tabelle · XLSX','cell',(.08,.52,.25)),
+    ('slides','Präsentieren','Präsentation · PPTX','slide',(.83,.23,.08)),
     ('note','EVMS Note','Lokale Notizen',None,(.55,.16,.71)),
 )
 # Only definitions shipped in the signed EVMS UI can add software sources.
@@ -1208,7 +1234,11 @@ def office_shortcuts(on_desktop=False):
         data=("[Desktop Entry]\nType=Application\n"+f"Name={name}\nComment={desc}{' mit ONLYOFFICE' if flag else ''}\nExec={' '.join(command)}\nTryExec={command[0]}\nIcon={icon_value}\nTerminal=false\nCategories=Office;\n").encode('utf-8')
         for target in targets:
             target.mkdir(parents=True,exist_ok=True)
-            count+=create(target/('evms-office-'+kind+'.desktop'),data,0o755 if target!=menu_dir else 0o644)
+            path=target/('evms-office-'+kind+'.desktop')
+            if create(path,data,0o755 if target!=menu_dir else 0o644):count+=1
+            elif kind in OLD_OFFICE_NAMES:
+                old=data.replace(('Name='+name).encode(),('Name='+OLD_OFFICE_NAMES[kind]).encode())
+                replace_factory_link(path,old,data)
     return count
 def panel_cmd(start):
     # Replacing/restarting EVMS can leave the native panel intentionally absent.

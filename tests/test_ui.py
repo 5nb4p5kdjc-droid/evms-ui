@@ -301,3 +301,17 @@ with tempfile.TemporaryDirectory() as h:
         finish.assert_called_once_with(None,True,False,1)
     assert link.read_text()==original
     print('PASS: GTK drag target and copy-only insertion')
+    assert [surface.office_pin(k)[0] for k in ('writer','sheets','slides')]==['Schreiben','Tabelle','Präsentieren']
+    with patch.object(surface.sp,'run') as command:
+        surface.desktop_icons()
+        assert [x.args[0][4] for x in command.call_args_list]==['/desktop-icons/file-icons/show-filesystem','/desktop-icons/file-icons/show-home']
+        assert all(x.args[0][-1]=='false' for x in command.call_args_list)
+    with patch.object(surface.GLib,'get_user_data_dir',return_value=str(Path(h)/'menu')),patch.object(surface.GLib,'get_user_special_dir',return_value=str(Path(h)/'Desktop')):
+        doc=Path(h)/'Desktop/evms-office-writer.desktop'
+        doc.write_text(doc.read_text().replace('Name=Schreiben','Name=EVMS Write'))
+        custom=Path(h)/'Desktop/evms-office-slides.desktop'
+        custom.write_text('custom')
+        surface.office_shortcuts(True)
+        assert 'Name=Schreiben' in doc.read_text() and os.access(doc,os.X_OK)
+        assert custom.read_text()=='custom'
+    print('PASS: German launcher names, existing shortcut update and two Xfce icon switches')

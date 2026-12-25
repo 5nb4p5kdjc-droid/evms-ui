@@ -633,6 +633,8 @@ def widgets():
         return False
     if not surface.LAYOUT.exists():surface.commit(sleep=120,dock=True,calendar=True,storage=True,note=True)
     # All four launchers are available immediately after signing into EVMS; never replace user files.
+    try:surface.desktop_icons()
+    except (OSError,sp.SubprocessError) as err:print('Desktop-Symbole:',err,file=sys.stderr)
     try:surface.snip_launcher()
     except OSError as err:print(err,file=sys.stderr)
     try:
@@ -805,12 +807,12 @@ class Center(Gtk.Window):
     def office_page(self):
         self.page("Office")
         self.office_index=self.tabs.get_n_pages()-1
-        self.note("EVMS Office · Write, XSheet und Present mit ONLYOFFICE. EVMS Note arbeitet eigenständig und offline. Kein Cloud-Konto erforderlich.")
+        self.note("Schreiben, Tabelle und Präsentieren öffnen lokale Dateien mit ONLYOFFICE. EVMS Note arbeitet eigenständig und offline. Kein Cloud-Konto erforderlich.")
         self.office_status=Gtk.Label(xalign=0)
         self.box.add(self.office_status)
         self.office_buttons=[]
         for kind,name,desc,*_ in surface.OFFICE_APPS:
-            button=Gtk.Button(label=name+"  ·  "+desc)
+            button=Gtk.Button(label=name+"  ·  "+(desc.split(" · ")[-1] if kind!="note" else desc))
             loader=GdkPixbuf.PixbufLoader.new_with_type("png")
             loader.set_size(36,36)
             loader.write(surface.office_icon(kind)); loader.close()
