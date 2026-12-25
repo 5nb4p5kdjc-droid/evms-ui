@@ -57,7 +57,7 @@ def position(key,d,w,h,rs,top):
     xy=d.get('pos_'+key)
     if isinstance(xy,list) and len(xy)==2 and all(type(i)==int for i in xy):
         return bound(*xy,w,h,rs)
-    if key=='clock': x,y=a+(W-w)//2,b+top
+    if key=='clock': x,y=a+round((W-w)*.78),b+round(max(0,H-h-88)*.74)
     else:
         x=a+W-w-36
         y=b+{'calendar':84,'storage':302,'note':436}[key]
@@ -214,6 +214,26 @@ def popup(event,items):
     menu.popup_at_pointer(event)
     popup.last=menu
 def settings():sp.Popen(['/usr/bin/evms-center'])
+def clock_layout(data,d,rs):
+    data=dict(data)
+    for key in ('seconds','showDate','flip'):
+        if type(d.get(key)) is bool:data[key]=d[key]
+    ink=d.get('dialInk')
+    if isinstance(ink,str) and len(ink)==7 and ink[0]=='#' and all(ch in '0123456789abcdefABCDEF' for ch in ink[1:]):
+        data['clockColor']=ink
+    opacity=d.get('dialOpacity',94)
+    data['clockOpacity']=clamp(opacity,20,100) if type(opacity)==int else 94
+    _,_,W,H=primary(rs,d.get('side'))
+    height=d.get('dialHeight',0)
+    if type(height)!=int or not 48<=height<=520:height=round(H*.29)
+    ratio=2.68 if data.get('seconds') else 1.73
+    extra=32 if data.get('showDate') else 0
+    height=max(1,min(height,(W-24)/ratio,(H-140-extra)/1.06))
+    return data,(math.ceil(height*ratio)+4,math.ceil(height*1.06)+4+extra)
+
+def photo_clock():
+    commit(dialHeight=0,dialOpacity=94,dialInk='#fffaf7',flip=True,seconds=False,showDate=False,pos_clock=None,place_clock=None)
+
 class Tile:
     def __init__(self,key,paint):
         self.key=key
@@ -329,7 +349,9 @@ class Tile:
         self.agenda(self.day)
     def press(self,w,e):
         if e.button==3:
-            popup(e,[('Position zurücksetzen',lambda:commit(**{'pos_'+self.key:None})),('Widgets verwalten',settings)])
+            items=[('Position zurücksetzen',lambda:commit(**{'pos_'+self.key:None,'place_'+self.key:None})),('Widgets verwalten',settings)]
+            if self.key=='clock':items.insert(0,('Bahnhofsuhr wie auf dem Foto',photo_clock))
+            popup(e,items)
         elif e.button==1 and e.type==Gdk.EventType.BUTTON_PRESS:
             if self.key=='note' and e.y>=40:
                 self.view.grab_focus();return False
@@ -369,18 +391,18 @@ class Tile:
         if k=='note' and not getattr(self,'error',False) and self.saved!=note:
             self.saved=note
             self.buf.set_text(note)
-        size=data.get('clockSize',105)
-        wh={'clock':(int(size*(5.6 if data.get('seconds') else 3.75)),size+33+32*int(data.get('showDate',False))),
+        if k=='clock':self.data,wh=clock_layout(data,d,rs)
+        else:wh={
             'calendar':(242,211),'storage':(242,118),'note':(242,165)}[k]
         if self.drag is None:
             xy=position(k,d,*wh,rs,data.get('clockTop',88))
             put(self.win,*xy,*wh)
         if k=='clock':
-            stamp=time.strftime('%H:%M:%S' if data.get('seconds') else '%H:%M')
+            stamp=time.strftime('%H:%M:%S' if self.data.get('seconds') else '%H:%M')
             if stamp!=self.clock_stamp:
                 self.clock_previous,self.clock_stamp=self.clock_stamp,stamp
                 self.clock_started=time.monotonic()
-                if self.clock_previous is not None and not self.clock_animating:
+                if self.data.get('flip',True) and self.clock_previous is not None and not self.clock_animating:
                     self.clock_animating=True
                     GLib.timeout_add(33,self.clock_frame)
         self.win.queue_draw()
@@ -1292,21 +1314,40 @@ class Desktop:
 def page(center):
     center.page('Widgets')
     d=load()
-    center.note('Klicken und ziehen zum Verschieben. Doppelklick auf die Notiz zum Schreiben. Die Positionen bleiben lokal gespeichert.')
+    center.note('Klicken und ziehen zum Verschieben. Zum Schreiben direkt in die Notiz klicken. Die Positionen bleiben lokal gespeichert.')
     boxes={}
     for k,name in [('dock','Schwebendes Dock mit Zoom (ohne Platzreservierung)'),('calendar','Kalender'),('storage','Speicherplatz'),('note','Notizzettel')]:
         box=Gtk.CheckButton(label=name)
         box.set_active(enabled(d,k))
         boxes[k]=box
         center.box.add(box)
-    dimensions=Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL,40,180,1)
-    dimensions.set_value(d.get('localSize') or 105)
-    dimensions.set_tooltip_text('Größe der Uhr in Pixeln')
-    row=Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL,spacing=15)
-    row.pack_start(dimensions,True,True,0)
-    seconds=Gtk.CheckButton(label='Sekunden')
-    seconds.set_active(d.get('seconds',channel.extra().get('seconds',False)))
-    row.pack_start(seconds,False,False,0)
+    center.note('Bahnhofsuhr · Höhe in Pixeln')
+    dimensions=Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL,48,520,1)
+    dimensions.set_value(d.get('dialHeight') or round(primary(rects(),d.get('side'))[3]*.29))
+    auto=Gtk.CheckButton(label='Automatisch an Bildschirm anpassen')
+    auto.set_active(not d.get('dialHeight'))
+    dimensions.set_sensitive(not auto.get_active())
+    auto.connect('toggled',lambda b:dimensions.set_sensitive(not b.get_active()))
+    center.box.add(auto)
+    center.box.add(dimensions)
+    row=Gtk.Box(spacing=12)
+    ink=Gtk.ColorButton()
+    rgba=Gdk.RGBA()
+    rgba.parse(d.get('dialInk') or channel.extra().get('clockColor') or '#fffaf7')
+    ink.set_rgba(rgba)
+    ink.set_title('Ziffernfarbe')
+    row.add(ink)
+    row.add(Gtk.Label(label='Deckkraft in %'))
+    opacity=Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL,20,100,1)
+    opacity.set_value(d.get('dialOpacity',94))
+    row.pack_start(opacity,True,True,0)
+    center.box.add(row)
+    row=Gtk.Box(spacing=12)
+    for key,title in [('flip','Fallblätter'),('seconds','Sekunden'),('showDate','Datum')]:
+        box=Gtk.CheckButton(label=title)
+        box.set_active(d.get(key,channel.extra().get(key,key=='flip')))
+        boxes[key]=box
+        row.add(box)
     center.box.add(row)
     side=Gtk.ComboBoxText()
     for k,name in [('main','Hauptmonitor'),('left','Linker Bildschirm'),('right','Rechter Bildschirm')]:side.append(k,name)
@@ -1320,7 +1361,9 @@ def page(center):
     def apply():
         options={k:box.get_active() for k,box in boxes.items()}
         if side.get_active_id()!=load().get('side','main'):options.update({'pos_'+k:None for k in NAMES})
-        commit(localSize=int(dimensions.get_value()),seconds=seconds.get_active(),side=side.get_active_id(),sleep=int(delay.get_active_id() or '120'),**options)
+        rgb=ink.get_rgba()
+        color='#'+''.join(f'{round(x*255):02x}' for x in (rgb.red,rgb.green,rgb.blue))
+        commit(dialHeight=0 if auto.get_active() else int(dimensions.get_value()),dialInk=color,dialOpacity=int(opacity.get_value()),side=side.get_active_id(),sleep=int(delay.get_active_id() or '120'),**options)
     center.action('Anwenden',apply)
     center.action('Anordnung zurücksetzen',lambda:commit(order=ORDER,**{'pos_'+k:None for k in NAMES}))
 def signalpath():

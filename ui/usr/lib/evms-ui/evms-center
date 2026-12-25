@@ -98,49 +98,93 @@ def label(c,s,x,y,size,limit,color=(1,1,1,1)):
     c.show_text(s)
     c.restore()
 
+# Centre lines in a 34 × 100 cell. Round caps also form the two clock dots.
+DIGITS={
+ '0':[(5,18),(5,0,29,0,29,18),(29,82),(29,100,5,100,5,82),(5,18)],
+ '1':[(7,17),(20,5),(20,95)],
+ '2':[(5,19),(5,-1,29,-1,29,18),(29,37,5,65,5,95),(29,95)],
+ '3':[(5,17),(5,0,29,0,29,18),(29,36),(29,45,24,49,15,49),(24,49,29,53,29,63),(29,82),(29,100,5,100,5,82)],
+ '4':[(24,95),(24,37),None,(17,5),(5,63),(30,63)],
+ '5':[(29,5),(6,5),(5,48),(13,40,29,41,29,57),(29,82),(29,100,5,100,5,82)],
+ '6':[(28,16),(28,0,5,0,5,19),(5,82),(5,100,29,100,29,82),(29,59),(29,41,5,41,5,59)],
+ '7':[(5,5),(29,5),(9,95)],
+ '8':[(17,49),(9,49,5,44,5,36),(5,18),(5,0,29,0,29,18),(29,36),(29,44,25,49,17,49),(9,49,5,54,5,62),(5,82),(5,100,29,100,29,82),(29,62),(29,54,25,49,17,49)],
+ '9':[(5,83),(5,100,29,100,29,81),(29,18),(29,0,5,0,5,18),(5,41),(5,59,29,59,29,41)],
+ ':':[(5,39),(5,39.01),None,(5,65),(5,65.01)]
+}
+def face(c,digit,ink,alpha,shade=1):
+    c.set_line_cap(cairo.LINE_CAP_ROUND)
+    c.set_line_join(cairo.LINE_JOIN_ROUND)
+    move=True
+    for point in DIGITS[digit]:
+        if point is None:move=True;continue
+        if move:c.move_to(*point)
+        elif len(point)==2:c.line_to(*point)
+        else:c.curve_to(*point)
+        move=False
+    for weight,opacity in ((11.6,.07),(10.2,.15)):
+        c.set_line_width(weight)
+        c.set_source_rgba(.02,.05,.11,opacity*alpha)
+        c.stroke_preserve()
+    grad=cairo.LinearGradient(0,0,0,100)
+    for at,a in ((0,1),(.42,.93),(.8,.76),(1,.68)):
+        grad.add_color_stop_rgba(at,*(v*shade for v in ink),a*alpha)
+    c.set_line_width(9.25);c.set_source_rgba(1,1,1,.28*alpha);c.stroke_preserve()
+    c.set_line_width(8.65);c.set_source(grad);c.stroke()
+
+def flip_digit(c,old,new,t,ink,alpha):
+    if old==new or t>=1 or t<=0:
+        face(c,old if t<=0 else new,ink,alpha)
+        return
+    # Fixed leaves expose the new top and the old bottom. The moving leaf
+    # pivots around y=50, with a shorter projected height near the hinge.
+    def leaf(ch,top,scale=1,shade=1):
+        if scale<.001:return
+        c.save()
+        c.translate(0,50);c.scale(1,scale);c.translate(0,-50)
+        c.rectangle(-2,-4 if top else 50,38,54);c.clip()
+        face(c,ch,ink,alpha,shade)
+        c.restore()
+    angle=math.pi*t
+    edge=50-54*math.cos(angle)
+    c.save()
+    c.rectangle(-2,-4,38,min(50,edge)+4);c.clip()
+    leaf(new,True)
+    c.restore()
+    c.save()
+    c.rectangle(-2,max(50,edge),38,104-max(50,edge));c.clip()
+    leaf(old,False)
+    c.restore()
+    leaf(old if t<.5 else new,t<.5,abs(math.cos(angle)),1-.52*math.sin(angle))
+
+def clock_face(c,w,h,data):
+    stamp=data.get('_clockStamp') or time.strftime('%H:%M:%S' if data.get('seconds') else '%H:%M')
+    old=data.get('_clockPrevious') or stamp
+    if len(old)!=len(stamp):old=stamp
+    t=data.get('_clockProgress',1.) if data.get('flip',True) else 1.
+    ink=col(data.get('clockColor'),(1,1,1))
+    alpha=data.get('clockOpacity',94)/100
+    date=bool(data.get('showDate'))
+    advances=[16 if ch==':' else 39 for ch in stamp]
+    width=sum(advances)-5
+    scale=min((w-4)/(width+6),(h-32*date-4)/106)
+    if scale<=0:return
+    c.save()
+    c.translate((w-width*scale)/2,(h-32*date-100*scale)/2)
+    c.scale(scale,scale)
+    for i,(ch,step) in enumerate(zip(stamp,advances)):
+        flip_digit(c,old[i],ch,t,ink,alpha)
+        c.translate(step,0)
+    c.restore()
+    if date:label(c,time.strftime('%d.%m.%Y'),w/2,h-15,19,w-12,(*ink,alpha))
+
 def paint(c,w,h,t,data,hover,idle,clock=False):
     c.set_operator(cairo.OPERATOR_CLEAR)
     c.paint()
     c.set_operator(cairo.OPERATOR_OVER)
     hello=data.get("greetingSeconds",5)
     if clock:
-        size=data.get("clockSize",105)
-        stamp=data.get('_clockStamp') or time.strftime("%H:%M:%S" if data.get("seconds") else "%H:%M")
-        previous=data.get('_clockPrevious')
-        progress=data.get('_clockProgress',1.)
-        center=h/2-16*data.get("showDate",False)
-        ink=col(data.get("clockColor"),(1,1,1))
-        c.save()
-        c.select_font_face('DejaVu Sans Light',cairo.FONT_SLANT_NORMAL,cairo.FONT_WEIGHT_NORMAL)
-        c.set_font_size(size)
-        advances=[size*(.32 if ch==':' else .64) for ch in stamp]
-        x=(w-sum(advances))/2
-        for i,(ch,step) in enumerate(zip(stamp,advances)):
-            def glyph(digit,dy,opacity):
-                c.save()
-                c.translate(x+step/2,center+dy*size)
-                a,b,width,height,*_=c.text_extents(digit)
-                c.move_to(-a-width/2,-b-height/2)
-                c.text_path(digit)
-                c.set_line_join(cairo.LINE_JOIN_ROUND)
-                for weight in (.065,.035):
-                    c.set_line_width(weight*size)
-                    c.set_source_rgba(.02,.07,.14,.12*opacity)
-                    c.stroke_preserve()
-                fade=cairo.LinearGradient(0,-size*.39,0,size*.39)
-                for at,alpha in ((0,1),(.48,.84),(.55,.69),(1,.92)):
-                    fade.add_color_stop_rgba(at,*ink,alpha*opacity)
-                c.set_source(fade);c.fill_preserve()
-                c.set_source_rgba(1,1,1,.62*opacity);c.set_line_width(1);c.stroke()
-                c.restore()
-            if previous and len(previous)==len(stamp) and previous[i]!=ch and progress<1:
-                glyph(previous[i],-.27*progress,1-progress)
-                glyph(ch,.27*(1-progress),progress)
-            else:glyph(ch,0,1)
-            x+=step
-        c.restore()
-        if data.get("showDate"):
-            label(c,time.strftime("%d.%m.%Y"),w/2,h-15,21,w-20,(*col(data.get("clockColor"),(1,1,1)),.95))
+        clock_face(c,w,h,data)
         return
     state=Island()
     state.open=surface.Spring(float(hover))
@@ -499,7 +543,7 @@ def widgets():
         nonlocal idle,data,layout
         layout=surface.load()
         data={**current(),**channel.extra()}
-        if type(layout.get('localSize')) is int and 40<=layout['localSize']<=180:data["clockSize"]=layout["localSize"]
+
         if type(layout.get("seconds")) is bool:data["seconds"]=layout["seconds"]
         if layout.get("sleep") in (60,120,300,600,0):data["sleepAfter"]=layout["sleep"]
         try:

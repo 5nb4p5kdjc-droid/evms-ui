@@ -67,7 +67,27 @@ with tempfile.TemporaryDirectory() as h:
     assert surface.bound(-950,0,100,100,[(0,0,1000,800),(-1000,0,1000,800)])==(-950,0)
     below=surface.newwin();assert below.get_type_hint()==surface.Gdk.WindowTypeHint.NORMAL;below.destroy()
     overlay=surface.newwin(True,overlay=True);assert overlay.get_window_type()==Gtk.WindowType.POPUP;overlay.destroy()
-    # A clock transition renders both stamps with distinct alpha and y offsets.
+    # A stationary cell stays identical while neighbouring digits fold.
+    def clock_pixels(stamp,old,t,**opts):
+        frame=cairo.ImageSurface(cairo.FORMAT_ARGB32,350,216)
+        api['clock_face'](cairo.Context(frame),350,216,dict(_clockStamp=stamp,_clockPrevious=old,_clockProgress=t,**opts))
+        frame.flush()
+        return bytes(frame.get_data())
+    a=clock_pixels('02:57','02:56',0)
+    b=clock_pixels('02:57','02:56',1)
+    assert a!=b and clock_pixels('02:57','02:56',.3,flip=False)==b
+    for t in (.15,.45,.5,.75,.9):
+        mid=clock_pixels('02:57','02:56',t)
+        assert mid not in (a,b)
+        assert all(mid[i:i+1050]==b[i:i+1050] for i in range(0,len(b),1400))
+        assert any(clock_pixels('00:00','23:59',t))
+    for width,height in [(800,600),(1920,1080),(3840,2160)]:
+        rs=[(0,0,width,height)]
+        for seconds in (True,False):
+            opts,(cw,ch)=surface.clock_layout({},dict(seconds=seconds,showDate=True,dialHeight=520),rs)
+            x,y=surface.position('clock',{},cw,ch,rs,88)
+            assert x>=0 and y>=0 and x+cw<=width and y+ch<=height-80
+    assert surface.position('clock',{'pos_clock':[50,150]},400,250,rs,88)==(50,150)
     clock_image=cairo.ImageSurface(cairo.FORMAT_ARGB32,400,150)
     api['paint'](cairo.Context(clock_image),400,150,0,dict(_clockStamp='12:31',_clockPrevious='12:30',_clockProgress=.5,clockSize=95),False,0,True)
     assert not surface.alpha_region(clock_image).is_empty()
