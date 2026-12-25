@@ -6,7 +6,7 @@ from functools import lru_cache
 import gi, cairo
 gi.require_version("Gtk","3.0")
 gi.require_version("Gdk","3.0")
-from gi.repository import Gtk, Gdk, GLib
+from gi.repository import Gtk, Gdk, GLib, GdkPixbuf
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import channel, surface
 def validwall(key):
@@ -117,199 +117,91 @@ def paint(c,w,h,t,data,hover,idle,clock=False):
     state.advance(t,data,idle)
     state.render(c,w,h,data)
 
-ACTIONS=(
-    ("Anwendungen suchen",("xfce4-appfinder",)),
-    ("Dateien",("thunar",)),
-    ("Lautstärke",("pavucontrol",)),
-    ("Widgets",("/usr/bin/evms-center","--widgets-page")),
-    ("Abmeldemenü",("xfce4-session-logout",)),
-)
-ORIGINAL_ACTIONS=ACTIONS
-ACTION_KEYS=('search','files','sound','widgets','session')
-def arrange_actions(d):
-    global ACTIONS
-    sequence=d.get('actions',ACTION_KEYS)
-    if isinstance(sequence,list) and len(sequence)==5 and all(type(i)==str for i in sequence) and set(sequence)==channel.QUICK_ITEMS:
-        ACTIONS=tuple(ORIGINAL_ACTIONS[ACTION_KEYS.index(i)] for i in sequence)
-    else:ACTIONS=ORIGINAL_ACTIONS
-def quick_action(idx):
-    if idx==-1: surface.settings()
-    elif 0<=idx<len(ACTIONS): sp.Popen(list(ACTIONS[idx][1]))
+def quick_action(parent):
+    # The notch has one action. Ask before requesting normal Xfce shutdown.
+    msg=Gtk.MessageDialog(transient_for=parent,modal=True,
+        message_type=Gtk.MessageType.QUESTION,buttons=Gtk.ButtonsType.NONE,
+        text="Rechner herunterfahren?")
+    msg.format_secondary_text("Speichere vorher deine geöffneten Dokumente.")
+    msg.add_buttons("Abbrechen",Gtk.ResponseType.CANCEL,"Herunterfahren",Gtk.ResponseType.YES)
+    msg.set_default_response(Gtk.ResponseType.CANCEL)
+    try: answer=msg.run()
+    finally: msg.destroy()
+    if answer==Gtk.ResponseType.YES:
+        sp.Popen(["xfce4-session-logout","--halt"])
 
-def symbol(c,k,x,y,focus):
-    c.save()
-    c.translate(x,y)
-    c.scale(1+.055*focus,1+.055*focus)
-    c.set_line_width(1.75)
-    c.set_line_cap(cairo.LINE_CAP_ROUND)
-    c.set_line_join(cairo.LINE_JOIN_ROUND)
-    c.set_source_rgb(*((1,.52,.52) if k==4 else (.96,.98,1)))
-    def line(*points):
-        c.move_to(*points[0])
-        for pair in points[1:]:c.line_to(*pair)
-    if k==0:
-        c.arc(-1.5,-1.5,6.6,0,math.tau)
-        line((3.5,3.5),(8,8))
-    elif k==1:
-        line((-9,-5),(-9,-7),(-2,-7),(.6,-4.5),(7,-4.5))
-        c.curve_to(9,-4.5,9,-3,9,-2)
-        c.line_to(9,5)
-        c.curve_to(9,7,8,7,7,7)
-        c.line_to(-7,7)
-        c.curve_to(-9,7,-9,6,-9,5)
-        c.close_path()
-        line((-9,-2),(9,-2))
-    elif k==2:
-        line((-9,-3),(-5,-3),(0,-7.5),(0,7.5),(-5,3),(-9,3))
-        c.close_path()
-        for radius in (5,9):
-            c.new_sub_path()
-            c.arc(-.4,0,radius,-.78,.78)
-    elif k==3:
-        for i in [-8,1.5]:
-            for j in [-8,1.5]:
-                c.rectangle(i,j,6.5,6.5)
-    elif k==4:
-        c.arc(0,1,7.6,-1.04,math.pi+1.04)
-        line((0,-9),(0,-.8))
-    c.stroke()
+def power_symbol(c,x,y,focus):
+    c.save(); c.translate(x,y); c.scale(1+.12*focus,1+.12*focus)
+    c.set_line_width(2.35); c.set_line_cap(cairo.LINE_CAP_ROUND)
+    c.set_source_rgb(1,.38+.13*focus,.40+.09*focus)
+    c.arc(0,1.5,9.3,-1.03,math.pi+1.03); c.stroke()
+    c.move_to(0,-11.5); c.line_to(0,-.8); c.stroke()
     c.restore()
 
 class Island:
     def __init__(self):
         self.open=surface.Spring()
-        self.sleep=surface.Spring()
-        self.focus=surface.Spring()
-        self.light=surface.Spring()
         self.hover=False
         self.last=None
         self.hot=None
-        self.close_at=0
         self.pointer=None
         self.mask=None
         self.width=104
         self.height=36
         self.t=0
+        self.ready=False
     def advance(self,t,data,idle):
         self.t=t
         dt=1/60 if self.last is None else t-self.last
         self.last=t
-        hello=data.get("greetingSeconds",5)
-        eyes=t-hello-2
-        on=eyes>=0 and (self.hover or t<self.close_at)
-        after=data.get('sleepAfter',120)
-        asleep=bool(after) and surface.nowake(t,idle,data)>=after and not on
-        self.sleep.step(float(asleep),dt,13,.94)
-        f=self.open.step(float(on),dt,19,.78)
+        hello=data.get("greetingSeconds",5) if data.get("troll",True) else 0
+        self.ready=t>=hello+2 if hello else True
+        f=self.open.step(float(self.ready and self.hover),dt,21,.85)
         small=data.get("notchWidth",104)
-        a=surface.ease((t-hello)/.42)
-        b=surface.ease((eyes+.27)/.55)
-        self.width=(366-124*a)*(1-b)+b*small+(324-small)*f
-        self.height=(66-22*a)*(1-b)+b*36+22*f
+        if hello:
+            a=surface.ease((t-hello)/.42)
+            b=surface.ease((t-hello-1.73)/.42)
+            self.width=(366-124*a)*(1-b)+b*small+10*f
+            self.height=(66-22*a)*(1-b)+b*36+4*f
+        else:
+            self.width=small+10*f; self.height=36+4*f
         if self.pointer is not None:
             x,y=self.pointer
             self.hot=self.hit(x+self.width/2,y)
-        if self.hot is not None and self.hot>=0:
-            dst=91+49*self.hot
-            if self.light.x==0:self.focus=surface.Spring(dst)
-            self.focus.step(dst,dt,27,.83)
-            lit=True
-        else:lit=False
-        self.light.step(float(lit and on),dt,27,.86)
     def hit(self,x,y):
-        if not (0<=y<=self.height and 0<=x<=self.width):return None
-        if self.open.x<.88:return -1 if self.open.x<.08 else None
-        if x<65:return -1
-        if x>=311:return None
-        return min(4,int((x-65)/49))
+        return 0 if self.ready and 0<=x<=self.width and 0<=y<=self.height else None
     def point(self,x,y,W):
         self.hover=True
         self.pointer=(x-W/2,y)
         self.hot=self.hit(x-(W-self.width)/2,y)
         return self.hot
     def leave(self):
-        self.hover=False
-        self.hot=None
-        self.pointer=None
-        self.close_at=self.t+.105
+        self.hover=False; self.hot=None; self.pointer=None
     def render(self,c,W,H,data):
         surface.fresh(c)
         w,h=self.width,self.height
         t=self.t
-        hello=data.get("greetingSeconds",5)
+        hello=data.get("greetingSeconds",5) if data.get("troll",True) else 0
         f=surface.clamp(self.open.x,0,1)
-        z=self.sleep.x
-        c.save()
-        c.translate((W-w)/2,0)
+        c.save(); c.translate((W-w)/2,0)
         c.set_source_rgb(*col(data.get("notchColor"),(.022,.024,.035)))
         r=min(23,h/2)
-        c.move_to(0,0)
-        c.line_to(w,0)
-        c.arc(w-r,h-r,r,0,math.pi/2)
-        c.arc(r,h-r,r,math.pi/2,math.pi)
-        c.close_path()
-        c.fill_preserve()
-        c.clip()
-        if t<hello:
-            pic=greeting(group(time.localtime().tm_hour))
-            scale=52/pic.get_height()
-            pw=pic.get_width()*scale
-            c.save()
-            c.rectangle(14,0,pw*min(1,t/1.6),h)
-            c.clip()
-            c.translate(14,(h-52)/2)
-            c.scale(scale,scale)
-            c.set_source_surface(pic,0,0)
-            c.paint_with_alpha(surface.ease((hello-t)/.22))
-            c.restore()
+        c.move_to(0,0); c.line_to(w,0)
+        c.arc(w-r,h-r,r,0,math.pi/2); c.arc(r,h-r,r,math.pi/2,math.pi)
+        c.close_path(); c.fill_preserve(); c.clip()
+        if hello and t<hello:
+            pic=greeting(group(time.localtime().tm_hour)); scale=52/pic.get_height(); pw=pic.get_width()*scale
+            c.save(); c.rectangle(14,0,pw*min(1,t/1.6),h); c.clip()
+            c.translate(14,(h-52)/2); c.scale(scale,scale); c.set_source_surface(pic,0,0)
+            c.paint_with_alpha(surface.ease((hello-t)/.22)); c.restore()
             label(c,data["name"],(w+pw)/2,h/2,23,w-pw-42,(1,1,1,surface.ease((t-.75)*2)*surface.ease((hello-t)/.22)))
-        elif t<hello+2:
+        elif hello and t<hello+2:
             alpha=surface.ease((t-hello)/.24)*surface.ease((hello+2-t)/.35)
             label(c,"Lass uns starten!",w/2,h/2,17,w-26,(1,1,1,alpha))
-        appear=surface.ease((t-hello-1.92)/.37)
-        if appear>0:
-            focus=self.hot if self.hot is not None and self.hot>=0 else 0
-            center=(w/2)*(1-f)+33*f-10*z
-            look=2.2*math.sin(1.74*t)+.85*math.sin(.93*t)
-            for i,side in enumerate((-1,1)):
-                phase=t-.047*i
-                blink=math.exp(-((phase%4.45-2.33)/.085)**2)
-                opening=(1-blink)*(1-z)
-                dx=look*(1-f)+(1.1+.63*focus)*f
-                follow=math.sin(math.pi*f)*side*1.6
-                x=center+side*(9.6-1.6*f)+dx+follow
-                y=h/2+math.sin(phase*2.35)*1.15*(1-z)+1.2*z+(.7 if side==1 else -.7)*math.sin(math.pi*f)
-                c.save()
-                c.translate(x,y)
-                c.scale((3.55+1.6*(1-opening))*(.45+.55*appear),1.05+5.9*opening*appear)
-                c.arc(0,0,1,0,math.tau)
-                c.set_source_rgba(*col(data.get('eyesColor'),(.96,.98,1)),appear)
-                c.fill()
-                c.restore()
-            if z>.01:
-                for i,ch in enumerate("ZzZ"):
-                    label(c,ch,center+22+9*i,h/2+5-4*i+1.8*math.sin(t*2+i),9+i,10,(.63,.8,1,.93*z))
-        if f>.25:
-            alpha=surface.ease((f-.25)/.72)
-            c.save()
-            c.translate((324-w)*.1,0)
-            c.push_group()
-            c.set_source_rgba(1,1,1,.2)
-            c.rectangle(62,h/2-10,1,20)
-            c.fill()
-            if self.light.x>.001:
-                surface.glass.outline(c,self.focus.x-20,h/2-20,40,40,15)
-                c.set_source_rgba(.75,.85,1,.22*self.light.x)
-                c.fill_preserve()
-                c.set_line_width(.9)
-                c.set_source_rgba(.82,.92,1,.43*self.light.x)
-                c.stroke()
-            for k in range(len(ACTIONS)):
-                x=91+49*k
-                symbol(c,ORIGINAL_ACTIONS.index(ACTIONS[k]),x,h/2+6*(1-alpha),self.light.x*math.exp(-((self.focus.x-x)/24)**2))
-            c.pop_group_to_source()
-            c.paint_with_alpha(alpha)
-            c.restore()
+        if self.ready:
+            if f>.001:
+                c.set_source_rgba(1,.20,.25,.13*f); c.arc(w/2,h/2,15.5,0,math.tau); c.fill()
+            power_symbol(c,w/2,h/2,f)
         c.restore()
 
 def installed_version(package):
@@ -380,7 +272,7 @@ def widgets():
         previous=island.hot
         k=island.point(e.x,e.y,w.get_allocated_width())
         if previous!=k:
-            w.set_tooltip_text(None if k is None else "EVMS-Zentrale" if k<0 else ACTIONS[k][0])
+            w.set_tooltip_text(None if k is None else "Herunterfahren")
         return True
     def leave(w,e):
         island.leave()
@@ -394,7 +286,7 @@ def widgets():
         if e.button!=1 or e.type!=Gdk.EventType.BUTTON_PRESS:return False
         index=island.hit(e.x-(w.get_allocated_width()-island.width)/2,e.y)
         if index is None:return True
-        try:quick_action(index)
+        try:quick_action(w)
         except OSError as err:
             msg=Gtk.MessageDialog(text=str(err),buttons=Gtk.ButtonsType.OK)
             msg.run()
@@ -404,7 +296,6 @@ def widgets():
     def refresh():
         nonlocal idle,data,layout
         layout=surface.load()
-        arrange_actions(layout)
         data={**current(),**channel.extra()}
         if layout.get("localSize") in (76,105,138):data["clockSize"]=layout["localSize"]
         if type(layout.get("seconds")) is bool:data["seconds"]=layout["seconds"]
@@ -427,21 +318,19 @@ def widgets():
             GLib.timeout_add(400,tick)
             return False
         a,b,W,H=surface.primary(rs,layout.get("side"))
-        if t>=count+2 and not data["troll"]: notch.hide()
-        else:
-            previous=island.hot
-            island.advance(t,data,idle)
-            if previous!=island.hot:
-                k=island.hot
-                notch.set_tooltip_text(None if k is None else "EVMS-Zentrale" if k<0 else ACTIONS[k][0])
-            host=366
-            surface.put(notch,a+(W-host)//2,b,host,66)
-            mask=(int((host-island.width)/2),0,math.ceil(island.width),math.ceil(island.height))
-            if mask!=island.mask:
-                notch.get_window().input_shape_combine_region(cairo.Region(cairo.RectangleInt(*mask)),0,0)
-                island.mask=mask
-            notch.queue_draw()
-        changing=island.hover or island.open.x>0 or t<count+2.6 or 0<island.sleep.x<1
+        previous=island.hot
+        island.advance(t,data,idle)
+        if previous!=island.hot:
+            k=island.hot
+            notch.set_tooltip_text(None if k is None else "Herunterfahren")
+        host=366
+        surface.put(notch,a+(W-host)//2,b,host,66)
+        mask=(int((host-island.width)/2),0,math.ceil(island.width),math.ceil(island.height))
+        if mask!=island.mask:
+            notch.get_window().input_shape_combine_region(cairo.Region(cairo.RectangleInt(*mask)),0,0)
+            island.mask=mask
+        notch.queue_draw()
+        changing=island.hover or island.open.x>0 or t<count+2.6
         GLib.timeout_add((16 if changing else 40) if notch.get_visible() else 700,tick)
         return False
     if not surface.LAYOUT.exists():surface.commit(sleep=120,dock=True,calendar=True,storage=True,note=True)
@@ -470,7 +359,7 @@ class Center(Gtk.Window):
             self.box.add(Gtk.Label(label="Dein Name in der Begrüßung",xalign=0))
             self.box.add(self.name)
             self.clock=Gtk.CheckButton(label="Große Uhr auf dem Desktop")
-            self.troll=Gtk.CheckButton(label="Augen und ZzZ nach der Begrüßung")
+            self.troll=Gtk.CheckButton(label="Begrüßung in der Notch beim Anmelden")
             self.box.add(self.clock)
             self.box.add(self.troll)
             self.bg=Gtk.ComboBoxText()
@@ -501,7 +390,7 @@ class Center(Gtk.Window):
         for title,url in [("Apple Music","https://music.apple.com/"),("iCloud Drive","https://www.icloud.com/iclouddrive/"),("iCloud Kalender","https://www.icloud.com/calendar/"),("Microsoft 365","https://www.microsoft365.com/")]:
             self.action(title,lambda url=url:self.launch("xdg-open",url))
         self.page("Updates")
-        self.note("EVMS  ·  "+(package_version() or "2.3.4-1")+"  ·  Debian 13")
+        self.note("EVMS  ·  "+(package_version() or "2.3.5-1")+"  ·  Debian 13")
         self.note("Programmupdates · alle 15 Minuten über GitHub")
         if Path("/usr/lib/evms-desktop/updates.py").exists() and active():
             self.program=Gtk.Label(xalign=0)
@@ -532,7 +421,60 @@ class Center(Gtk.Window):
         self.action("Debian-Updates anzeigen",lambda:self.launch("gpk-update-viewer"))
         self.action("Neues EVMS-Paket auswählen",self.update_package)
         self.note("Bei einem Verbindungsfehler bleibt die letzte Version aktiv. Deine Notizen und Bilder bleiben lokal.")
+        self.office_page()
         self.show_all()
+
+    def office_page(self):
+        self.page("Office")
+        self.office_index=self.tabs.get_n_pages()-1
+        self.note("EVMS Office · powered by ONLYOFFICE. Lokal arbeiten, ohne Cloud-Konto oder Abo.")
+        self.office_status=Gtk.Label(xalign=0)
+        self.box.add(self.office_status)
+        self.office_buttons=[]
+        for kind,name,desc,*_ in surface.OFFICE_APPS:
+            button=Gtk.Button(label=name+"  ·  "+desc)
+            loader=GdkPixbuf.PixbufLoader.new_with_type("png")
+            loader.set_size(36,36)
+            loader.write(surface.office_icon(kind)); loader.close()
+            button.set_image(Gtk.Image.new_from_pixbuf(loader.get_pixbuf()))
+            button.set_always_show_image(True)
+            def launch_office(_,key=kind):
+                try:surface.office_launch(key)
+                except (OSError,ValueError) as err:self.dialog(str(err))
+            button.connect("clicked",launch_office)
+            self.box.add(button)
+            self.office_buttons.append(button)
+        self.action("ONLYOFFICE von der offiziellen Website herunterladen",lambda:self.launch("xdg-open","https://www.onlyoffice.com/download-desktop.aspx"))
+        self.action("Heruntergeladenes ONLYOFFICE-DEB installieren …",self.install_office)
+        self.note("Wähle für den Intel-Mac mit Debian 13 die Linux-Version im DEB-Format (amd64). Die Installation fragt nach Administratorrechten.")
+        if active():
+            self.action("Symbole ins Anwendungsmenü und auf den Desktop legen",self.add_office_shortcuts)
+            self.office_buttons.append(self.box.get_children()[-1])
+            self.note("Die Verknüpfungen verwenden eigene EVMS-Symbole. Vorhandene Dateien und Standardprogramme bleiben unverändert.")
+        self.refresh_office()
+        GLib.timeout_add_seconds(3,self.refresh_office)
+
+    def refresh_office(self):
+        ready=bool(surface.office_command())
+        self.office_status.set_text("ONLYOFFICE ist installiert." if ready else "ONLYOFFICE ist noch nicht installiert.")
+        for button in self.office_buttons:button.set_sensitive(ready)
+        return True
+
+    def install_office(self):
+        path=self.pick("deb")
+        if not path:return
+        if not path.is_file() or path.suffix!=".deb":raise ValueError("Bitte eine lokale DEB-Datei auswählen.")
+        def field(name):return sp.check_output(["dpkg-deb","-f",str(path),name],text=True,timeout=10).strip()
+        if field("Package")!="onlyoffice-desktopeditors":raise ValueError("Das Paket ist nicht ONLYOFFICE Desktop Editors.")
+        arch=sp.check_output(["dpkg","--print-architecture"],text=True,timeout=3).strip()
+        if field("Architecture")!=arch:raise ValueError("Das Paket passt nicht zur Rechnerarchitektur: "+arch)
+        if self.dialog("ONLYOFFICE Desktop Editors "+field("Version")+" installieren? Verwende nur ein Paket direkt von ONLYOFFICE. Im nächsten Schritt öffnet sich die Paketinstallation.",True):
+            self.launch("gdebi-gtk",str(path))
+
+    def add_office_shortcuts(self):
+        if not active():raise ValueError("Bitte zuerst bei EVMS anmelden.")
+        num=surface.office_shortcuts(on_desktop=True)
+        self.dialog(f"{num} neue Verknüpfung(en) angelegt. Bestehende Verknüpfungen wurden nicht überschrieben. Xfce fragt eventuell beim ersten Start nach Vertrauen.")
 
     def toggle_program(self,*args):
         path=PROFILE/".program-pause"
@@ -686,8 +628,10 @@ if __name__=="__main__":
         sys.exit(0 if wallpaper(sys.argv[2]) else 1)
     elif sys.argv[1:] in (["--widgets"],["--widgets","--refresh"]):
         if active(): widgets()
-    elif len(sys.argv)==1 or sys.argv[1:]==["--widgets-page"]:
+    elif len(sys.argv)==1 or sys.argv[1:] in (["--widgets-page"],["--office-page"]):
         center=Center()
         if active() and sys.argv[1:]==["--widgets-page"]:center.tabs.set_current_page(1)
+        if sys.argv[1:]==["--office-page"]:center.tabs.set_current_page(center.office_index)
         Gtk.main()
     else: sys.exit(2)
+

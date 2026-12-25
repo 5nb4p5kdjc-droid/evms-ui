@@ -409,6 +409,79 @@ def pinned():
         if not ico:ico=icon({'4':'web-browser','9':'org.xfce.mousepad','10':'org.xfce.terminal','11':'accessories-calculator','12':'preferences-system'}.get(k,'application-x-executable'))
         result[k]=(name,ico,app)
     return result
+# Local ONLYOFFICE Desktop Editors integration; no network or elevated actions here.
+OFFICE_APPS=(
+    ('writer','EVMS Writer','Textdokument · DOCX','word',(.12,.39,.78)),
+    ('sheets','EVMS Sheets','Tabelle · XLSX','cell',(.10,.51,.36)),
+    ('slides','EVMS Slides','Präsentation · PPTX','slide',(.81,.31,.12)),
+)
+def office_command():
+    return next((name for name in ('onlyoffice-desktopeditors','desktopeditors') if shutil.which(name)),None)
+def office_args(kind):
+    entry=next((x for x in OFFICE_APPS if x[0]==kind),None)
+    if entry is None:raise ValueError('Unbekannte Office-Anwendung.')
+    cmd=office_command()
+    if not cmd:raise ValueError('ONLYOFFICE fehlt. Öffne EVMS-Zentrale → Office, um es zu installieren.')
+    return [cmd,'--new:'+entry[3]]
+def office_launch(kind):
+    sp.Popen(office_args(kind))
+def office_menu():
+    sp.Popen(['/usr/bin/evms-center','--office-page'])
+def office_icon(kind):
+    # Distinct EVMS pictograms: one color field, a white document/grid/slide motif.
+    _,_,_,_,rgb=next(x for x in OFFICE_APPS if x[0]==kind)
+    surf=cairo.ImageSurface(cairo.FORMAT_ARGB32,96,96)
+    c=cairo.Context(surf)
+    glass.outline(c,5,5,86,86,21)
+    grad=cairo.LinearGradient(0,0,96,96)
+    grad.add_color_stop_rgb(0,*[min(1,x*1.14+.09) for x in rgb])
+    grad.add_color_stop_rgb(1,*[x*.75 for x in rgb])
+    c.set_source(grad); c.fill()
+    c.set_source_rgba(1,1,1,.98); c.set_line_width(3); c.set_line_cap(cairo.LINE_CAP_ROUND); c.set_line_join(cairo.LINE_JOIN_ROUND)
+    if kind=='writer':
+        c.move_to(29,20); c.line_to(56,20); c.line_to(68,32); c.line_to(68,73); c.line_to(29,73); c.close_path(); c.stroke()
+        c.move_to(56,21); c.line_to(56,33); c.line_to(67,33); c.stroke()
+        for y,w in ((42,23),(51,23),(60,14)):
+            c.move_to(37,y); c.line_to(37+w,y); c.stroke()
+    elif kind=='sheets':
+        c.rectangle(23,25,50,45); c.stroke()
+        for x in (40,57):c.move_to(x,25); c.line_to(x,70); c.stroke()
+        for y in (40,55):c.move_to(23,y); c.line_to(73,y); c.stroke()
+        c.set_source_rgba(1,1,1,.42); c.rectangle(24,26,48,13); c.fill()
+    else:
+        c.rectangle(22,25,52,36); c.stroke()
+        c.move_to(48,61); c.line_to(48,73); c.move_to(37,73); c.line_to(59,73); c.stroke()
+        for x,y,h in ((33,49,10),(44,49,17),(55,49,12)):
+            c.rectangle(x,y-h,6,h); c.fill()
+    buf=io.BytesIO(); surf.write_to_png(buf); return buf.getvalue()
+def office_shortcuts(on_desktop=False):
+    cmd=office_command()
+    if not cmd:raise ValueError('Bitte zuerst ONLYOFFICE Desktop Editors installieren.')
+    icon_dir=P/'office-icons'
+    icon_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
+    menu_dir=Path(GLib.get_user_data_dir())/'applications'
+    targets=[menu_dir]
+    if on_desktop:
+        desktop=GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP)
+        if not desktop or Path(desktop)==Path.home():desktop=str(Path.home()/'Desktop')
+        targets.append(Path(desktop))
+    def create(path,data,mode):
+        # Never overwrite existing user files (including symlinks).
+        try:
+            fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,mode)
+        except FileExistsError:return False
+        with os.fdopen(fd,'wb') as f:f.write(data)
+        return True
+    count=0
+    for kind,name,desc,flag,_ in OFFICE_APPS:
+        asset=icon_dir/(kind+'.png')
+        create(asset,office_icon(kind),0o644)
+        icon_value=str(asset).replace('\\','\\\\').replace('\n','\\n').replace('\r','\\r').replace('\t','\\t')
+        data=("[Desktop Entry]\nType=Application\n"+f"Name={name}\nComment={desc} mit ONLYOFFICE\nExec={cmd} --new:{flag}\nTryExec={cmd}\nIcon={icon_value}\nTerminal=false\nCategories=Office;\n").encode('utf-8')
+        for target in targets:
+            target.mkdir(parents=True,exist_ok=True)
+            count+=create(target/('evms-office-'+kind+'.desktop'),data,0o755 if target!=menu_dir else 0o644)
+    return count
 def panel_cmd(start):
     sp.Popen(['xfce4-panel']+([] if start else ['--quit']),stdout=sp.DEVNULL,stderr=sp.DEVNULL)
 def dockdesign():
@@ -560,7 +633,9 @@ class Dock:
             task.activate(tm)
     def press(self,w,e):
         if e.button==3:
-            actions=[('EVMS-Zentrale',settings),('Alle Anwendungen',lambda:sp.Popen(['xfce4-appfinder']))]
+            actions=[('EVMS-Zentrale',settings),('Alle Anwendungen',lambda:sp.Popen(['xfce4-appfinder'])),('EVMS Office',office_menu)]
+            if office_command():
+                actions.extend((name,lambda k=kind:office_launch(k)) for kind,name,*_ in OFFICE_APPS)
             actions.extend(((t.get_name() or 'Fenster')[:55],lambda t=t:self.activate(t)) for t in self.tasks)
             actions.append(('Abmelden oder ausschalten',lambda:sp.Popen(['xfce4-session-logout'])))
             popup(e,actions)
@@ -688,3 +763,4 @@ def curtain():
         return True
     GLib.timeout_add(32,tick)
     Gtk.main()
+

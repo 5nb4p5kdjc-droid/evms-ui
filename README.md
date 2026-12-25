@@ -16,3 +16,10 @@ Das System lädt vier signierte Programmdateien. Sie laufen mit den Rechten des 
 4. Zum Zurücknehmen einer Veröffentlichung die letzte funktionierende Oberfläche mit einer höheren Version freigeben. Der Empfänger verwirft veraltete, falsch signierte oder unbekannte Inhalte.
 
 Zur lokalen Paketprüfung im Projektverzeichnis mit Python 3 und dpkg-dev `python3 repository.py /tmp/evms-apt-test` ausführen. Der Zielordner muss neu sein. Die lokalen Testergebnisse sind unsigniert und werden nicht verteilt.
+
+
+## EVMS Office
+
+Unter **EVMS-Zentrale → Office** die offiziellen ONLYOFFICE Desktop Editors als Linux-DEB herunterladen und lokal mit GDebi installieren. Die drei EVMS-Verknüpfungen werden auf Wunsch im Anwendungsmenü und auf dem Desktop angelegt. Das Dock-Kontextmenü öffnet die Office-Zentrale und bei installiertem Editor die drei Dokumenttypen. ONLYOFFICE bleibt ein eigenständiges Programm; das signierte UI-Update installiert keine Fremdsoftware und ändert keine Dateizuordnungen.
+
+Nach der Anmeldebegrüßung zeigt die Notch ausschließlich einen roten Ausschaltknopf. Ein Klick öffnet eine Bestätigung, anschließend wird regulär über die Xfce-Sitzung heruntergefahren.

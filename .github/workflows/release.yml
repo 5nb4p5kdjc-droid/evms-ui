@@ -40,10 +40,40 @@ jobs:
               os.environ.update(HOME=h,EVMS_SESSION="1",XDG_CONFIG_HOME=str(p))
               api=runpy.run_path("ui/usr/lib/evms-ui/evms-center",run_name="test")
               c=api["Center"]()
-              assert c.tabs.get_n_pages()==6
+              assert c.tabs.get_n_pages()==7
               c.tabs.set_current_page(5)
               assert c.tabs.get_current_page()==5
-              print("EVMS-Zentrale · 6 tabs, Updates reachable")
+              assert c.tabs.get_tab_label_text(c.tabs.get_nth_page(c.office_index))=="Office"
+              assert c.office_index==6
+              from unittest.mock import patch
+              import io, cairo
+              surface=api["surface"]
+              desktop=Path(h)/"Desktop"
+              menu=Path(h)/"data"
+              with patch.object(surface,"office_command",return_value="onlyoffice-desktopeditors"), patch.object(surface.GLib,"get_user_data_dir",return_value=str(menu)), patch.object(surface.GLib,"get_user_special_dir",return_value=str(desktop)):
+                  c.refresh_office()
+                  assert all(b.get_sensitive() for b in c.office_buttons)
+                  for kind,name,desc,flag,_ in surface.OFFICE_APPS:
+                      assert surface.office_args(kind)==["onlyoffice-desktopeditors","--new:"+flag]
+                      icon=cairo.ImageSurface.create_from_png(io.BytesIO(surface.office_icon(kind)))
+                      assert icon.get_width()==96 and icon.get_height()==96
+                  assert surface.office_shortcuts(True)==6
+                  assert surface.office_shortcuts(True)==0
+                  assert len(list(desktop.glob("*.desktop")))==3
+              notch=api["Island"]()
+              notch.advance(8,dict(troll=True,greetingSeconds=5),0)
+              assert notch.hit(notch.width/2,notch.height/2)==0 and notch.hit(-1,10) is None
+              notch.advance(0,dict(troll=False),0)
+              assert notch.ready
+              Gtk=api["Gtk"]
+              with patch.object(Gtk,"MessageDialog") as dlg,patch.object(api["sp"],"Popen") as launch:
+                  dlg.return_value.run.return_value=Gtk.ResponseType.CANCEL
+                  api["quick_action"](None)
+                  launch.assert_not_called()
+                  dlg.return_value.run.return_value=Gtk.ResponseType.YES
+                  api["quick_action"](None)
+                  launch.assert_called_once_with(["xfce4-session-logout","--halt"])
+              print("EVMS-Zentrale · 7 tabs, Office and safe shutdown verified")
               c.hide()
           PY
           cd "$RUNNER_TEMP/archive"
@@ -116,3 +146,4 @@ jobs:
           done
           exit 1
           SCRIPT
+
