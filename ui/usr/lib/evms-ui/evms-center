@@ -213,7 +213,7 @@ def power_symbol(c,x,y,focus):
     c.move_to(0,-11.5); c.line_to(0,-.8); c.stroke()
     c.restore()
 
-TOOLS=('Herunterfahren','Timer','Zurück','Wiedergabe / Pause','Weiter','Lokale Hinweise','ChatGPT im Browser','Bildschirmausschnitt')
+TOOLS=('Herunterfahren','Timer','Zurück','Wiedergabe / Pause','Weiter','Lokale Hinweise','ChatGPT im Browser','EVMS-Schere · Bildschirmausschnitt')
 def media(command):
     from gi.repository import Gio
     def connect():
@@ -549,6 +549,8 @@ def widgets():
         watched=[None,None]
         def raise_notch(*_):
             native=notch.get_window()
+            if desk.dock and desk.dock.corner.win.get_visible() and surface.Snip.current is None and not desk.dock.picker:
+                desk.dock.corner.win.get_window().raise_()
             if native is not None and notch.get_visible() and surface.Snip.current is None:native.raise_()
         def active_changed(*_):
             if watched[0] is not None and watched[1] is not None:
@@ -631,6 +633,8 @@ def widgets():
         return False
     if not surface.LAYOUT.exists():surface.commit(sleep=120,dock=True,calendar=True,storage=True,note=True)
     # All four launchers are available immediately after signing into EVMS; never replace user files.
+    try:surface.snip_launcher()
+    except OSError as err:print(err,file=sys.stderr)
     try:surface.office_shortcuts(on_desktop=True)
     except (OSError,ValueError) as err:print('EVMS Office-Verknüpfungen:',err,file=sys.stderr)
     channel.timer(current,lambda d: store(CONF,json.dumps(d,ensure_ascii=False)),wallpaper,screen.is_composited)
@@ -857,9 +861,26 @@ class Center(Gtk.Window):
         self.software_toggle.connect("clicked",self.toggle_software)
         self.box.add(self.software_toggle)
         self.action("Programme jetzt prüfen",self.check_software)
+        self.action("Bildschirmfoto deinstallieren …",self.remove_screenshooter)
         self.note("Automatische Downloads nutzen nur die im signierten EVMS-Update hinterlegten, geprüften Quellen. Persönliche Dateien bleiben lokal.")
         self.refresh_software()
         GLib.timeout_add_seconds(3,self.refresh_software)
+
+    def remove_screenshooter(self):
+        package='xfce4-screenshooter'
+        if not surface.software_installed(package):
+            self.dialog('Das Xfce-Paket xfce4-screenshooter ist nicht installiert. Andere Programme bleiben unverändert.')
+            return
+        if not self.dialog('„Bildschirmfoto“ (xfce4-screenshooter) für alle Benutzer deinstallieren? Die EVMS-Schere und deine Bilder bleiben erhalten.',True):return
+        proc=sp.Popen(['/usr/bin/pkexec','/usr/bin/dpkg','--remove',package],stdin=sp.DEVNULL)
+        def done():
+            if proc.poll() is None:return True
+            if self.get_visible():
+                if proc.returncode==0 and not surface.software_installed(package):
+                    self.dialog('„Bildschirmfoto“ wurde deinstalliert.')
+                else:self.dialog('Deinstallation abgebrochen oder fehlgeschlagen. Prüfe Administratorfreigabe und Paketabhängigkeiten.')
+            return False
+        GLib.timeout_add(500,done)
 
     def setup_system(self,*_):
         try:

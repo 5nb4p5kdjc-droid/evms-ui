@@ -184,12 +184,55 @@ with tempfile.TemporaryDirectory() as h:
     picker.step(1)
     picker.close(True)
     dock.activate.assert_called_once_with(tabs[1],select=True)
-    corner=surface.CloseCorner(dock)
+    corner=surface.DesktopCorner(dock)
     event=SimpleNamespace(x=5,y=6,button=1,time=123,type=surface.Gdk.EventType.BUTTON_PRESS)
-    with patch.object(corner,'target',side_effect=[tabs[0],tabs[1],tabs[2],tabs[2]]):
-        corner.press(None,event);corner.release(None,event)
-        tabs[0].close.assert_not_called();tabs[1].close.assert_not_called()
-        corner.press(None,event);corner.release(None,event)
-        tabs[2].close.assert_called_once_with(123)
+    dock.show_desktop=lambda:surface.Dock.show_desktop(dock)
+    dock.screen.get_windows_stacked.return_value=tabs
+    for i,task in enumerate(tabs):
+        task.is_skip_tasklist.return_value=i==2
+        task.is_minimized.return_value=i==3
+        task.is_on_workspace.return_value=i!=4
+        task.get_pid.return_value=0
+    corner.press(None,event);corner.release(None,event)
+    for i,task in enumerate(tabs):
+        assert task.minimize.call_count==int(i<2)
+        task.close.assert_not_called()
     corner.win.destroy()
-    print('PASS: grouped browsers, picker activation and guarded close corner')
+    tabs[0].get_class_group_name.return_value='Navigator'
+    tabs[0].get_class_instance_name.return_value='Navigator'
+    tabs[0].get_class_group.return_value.get_id.return_value='firefox-esr'
+    tabs[1].get_class_group_name.return_value='Mozilla Firefox ESR'
+    tabs[1].get_class_instance_name.return_value='Navigator'
+    tabs[2].get_class_group_name.return_value='Navigator'
+    tabs[2].get_class_instance_name.return_value='Navigator'
+    tabs[2].get_pid.return_value=12345
+    tabs[2].is_skip_tasklist.return_value=False
+    firefox.get_executable.return_value='env'
+    firefox.get_commandline.return_value='env MOZ_ENABLE_WAYLAND=0 firefox-esr'
+    with patch.object(os,'readlink',return_value='/usr/lib/firefox-esr/firefox-esr'):
+        items,targets=surface.dock_groups(['4'],pins,tabs,5)
+        assert len(items)==2 and targets['4']==tabs[:3]
+        dock.press_at=(0,0);dock.held=None;dock.hit.return_value=0
+        dock.items=items;dock.ids=['4'];dock.targets=targets
+        dock.opening_until=0
+        dock.picker=None
+        dock.screen.get_windows.return_value=tabs
+        event.x=25
+        with patch.object(surface.GLib,'idle_add') as idle:
+            surface.Dock.release(dock,None,event)
+            idle.assert_called_once_with(dock.choose_windows,tabs[:3])
+        dock.screen.get_windows.return_value=tabs[:1]
+        dock.press_at=(0,0);dock.activate.reset_mock()
+        surface.Dock.release(dock,None,event)
+        dock.activate.assert_called_once_with(tabs[0],select=True)
+        firefox.launch.assert_not_called()
+    with patch.object(surface.GLib,'get_user_data_dir',return_value=str(Path(h)/'isolated')):
+        surface.snip_launcher()
+        path=Path(h)/'isolated/applications/evms-snip.desktop'
+        assert 'EVMS-Schere' in path.read_text()
+        path.write_text('custom');surface.snip_launcher();assert path.read_text()=='custom'
+    with patch.object(surface,'software_installed',return_value='1'),patch.object(center,'dialog',return_value=False) as confirm,patch.object(surface.sp,'Popen') as launch,patch.object(surface.GLib,'timeout_add'):
+        center.remove_screenshooter();launch.assert_not_called()
+        confirm.return_value=True;center.remove_screenshooter()
+        launch.assert_called_once_with(['/usr/bin/pkexec','/usr/bin/dpkg','--remove','xfce4-screenshooter'],stdin=subprocess.DEVNULL)
+    print('PASS: desktop minimization, Firefox instances and launcher, scoped removal')

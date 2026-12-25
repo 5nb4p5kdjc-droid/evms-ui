@@ -1116,15 +1116,35 @@ def dockdesign():
     try:return channel.validate(channel.read(channel.LAST,{}))['values'].get('dock',{})
     except channel.NETFAIL:return {}
 def app_key(name):
-    key=(name or '').casefold().removesuffix('.desktop').split('.')[-1]
-    if key in ('firefox','firefox-esr','firefox-nightly','firefox-beta','firefox-bin'):return 'firefox'
+    if not isinstance(name,str):return ''
+    key=name.strip().casefold().removesuffix('.desktop').split('.')[-1]
+    if key.removeprefix('mozilla ').split(' ')[0].split('-')[0]=='firefox':return 'firefox'
     return key
 
 def task_key(task):
     key=app_key(getattr(task,"get_class_group_name",lambda:None)())
     instance=app_key(getattr(task,"get_class_instance_name",lambda:None)())
     if 'firefox' in (key,instance):return 'firefox'
+    # Some Wnck versions expose only the class-group object. Also handle
+    # ESR, Flatpak and custom window classes without trusting a page title.
+    group=getattr(task,'get_class_group',lambda:None)()
+    if group:
+        for method in ('get_id','get_name'):
+            if app_key(getattr(group,method,lambda:None)())=='firefox':return 'firefox'
+    pid=task.get_pid()
+    if type(pid)==int and pid>0:
+        try:
+            if app_key(Path(os.readlink(f'/proc/{pid}/exe')).name)=='firefox':return 'firefox'
+        except OSError:pass
     return key or instance or str(task.get_xid())
+
+def pin_key(pin,title,app):
+    exe=app_key(Path(app.get_executable() or '').name) if app else ''
+    if app_key(title)=='firefox' or exe=='firefox':return 'firefox'
+    if pin=='4' and (not app or exe in ('env','exo-open','xdg-open','x-www-browser','flatpak','sensible-browser')):
+        cmd=app.get_commandline() if app else ''
+        if not app or 'firefox' in str(cmd).casefold() or title=='Internet':return 'firefox'
+    return exe
 
 def dock_groups(ids,pins,tasks,limit):
     groups={}
@@ -1133,8 +1153,7 @@ def dock_groups(ids,pins,tasks,limit):
     targets={}
     for pin in ids:
         title,pix,app=pins[pin]
-        key=app_key(Path(app.get_executable() or '').name) if app else ''
-        if pin=='4' and not app:key='firefox'
+        key=pin_key(pin,title,app)
         if key and key not in ('xdg-open','env','sh','python3','exo-open'):
             targets[pin]=groups.pop(key,[])
         items.append(('Firefox' if key=='firefox' else title,pix,app))
@@ -1247,38 +1266,33 @@ class Switcher:
         if e.keyval in (Gdk.KEY_Tab,Gdk.KEY_Down,Gdk.KEY_Up):return self.step(-1 if e.keyval==Gdk.KEY_Up else 1)
         return True
 
-class CloseCorner:
+class DesktopCorner:
+    # Minimize ordinary task windows on this workspace. EVMS desktop widgets
+    # stay mapped. Never send a close request or touch another workspace.
     def __init__(self,dock):
         self.dock=dock
-        self.pressed=None
+        self.pressed=False
         self.cooldown=0
         self.win=w=newwin(True,overlay=True)
-        w.set_title('EVMS · Aktives Fenster schließen')
+        w.set_title('EVMS · Schreibtisch anzeigen')
         w.connect('draw',lambda _,c:(fresh(c),True)[1])
         w.connect('button-press-event',self.press)
         w.connect('button-release-event',self.release)
-    def target(self):
-        from gi.repository import Wnck
-        task=self.dock.screen.get_active_window()
-        if (task and not task.is_skip_tasklist() and not task.is_minimized()
-            and task.get_window_type()==Wnck.WindowType.NORMAL
-            and task.get_actions() & Wnck.WindowActions.CLOSE):
-            return task
     def update(self,enabled):
-        if not enabled or self.dock.picker or Snip.current or not self.target():
+        if not enabled or self.dock.picker or Snip.current:
             self.win.hide()
-            self.pressed=None
+            self.pressed=False
             return
         a,b,W,H=self.dock.monitor
-        put(self.win,a+W-9,b+H-9,9,9)
+        put(self.win,a+W-14,b+H-14,14,14)
     def press(self,w,e):
-        self.pressed=self.target() if time.monotonic()>=self.cooldown and e.button==1 and e.type==Gdk.EventType.BUTTON_PRESS else None
+        self.pressed=time.monotonic()>=self.cooldown and e.button==1 and e.type==Gdk.EventType.BUTTON_PRESS
         return True
     def release(self,w,e):
-        task,self.pressed=self.pressed,None
-        if task and e.button==1 and 0<=e.x<9 and 0<=e.y<9 and task==self.target():
-            self.cooldown=time.monotonic()+.55
-            task.close(e.time)
+        pressed,self.pressed=self.pressed,False
+        if pressed and e.button==1 and 0<=e.x<14 and 0<=e.y<14:
+            self.cooldown=time.monotonic()+.45
+            self.dock.show_desktop()
         return True
 
 
@@ -1299,7 +1313,7 @@ class Dock:
         self.ids=[]
         self.targets={}
         self.picker=None
-        self.corner=CloseCorner(self)
+        self.corner=DesktopCorner(self)
         self.opening_until=0.
         self.tide=Tide()
         self.since=0.
@@ -1431,6 +1445,22 @@ class Dock:
     def leave(self,w,e):
         if self.press_at is None:self.hovered=None
         self.animate()
+    def show_desktop(self):
+        workspace=self.screen.get_active_workspace()
+        for task in list(self.screen.get_windows_stacked())[::-1]:
+            if task.is_skip_tasklist() or task.is_minimized() or task.get_pid()==os.getpid():continue
+            if workspace and not task.is_on_workspace(workspace):continue
+            task.minimize()
+    def choose_windows(self,windows):
+        if self.picker:return False
+        live=self.screen.get_windows()
+        windows=[t for t in windows if t in live]
+        if len(windows)==1:self.activate(windows[0],select=True)
+        elif windows:
+            Switcher(self,windows)
+            if not self.picker:
+                popup(None,[(t.get_name() or 'Fenster',lambda t=t:self.activate(t,select=True)) for t in windows])
+        return False
     def activate(self,task,select=False):
         tm=Gtk.get_current_event_time()
         if not select and task.is_active():task.minimize()
@@ -1441,7 +1471,7 @@ class Dock:
             task.activate(tm)
     def press(self,w,e):
         if e.button==3:
-            actions=[('EVMS-Zentrale',settings),('Alle Anwendungen',lambda:sp.Popen(['xfce4-appfinder'])),('EVMS Office',office_menu)]
+            actions=[('Schreibtisch anzeigen',self.show_desktop),('EVMS-Schere · Bildschirmausschnitt',lambda:GLib.timeout_add(260,snip)),('EVMS-Zentrale',settings),('Alle Anwendungen',lambda:sp.Popen(['xfce4-appfinder'])),('EVMS Office',office_menu)]
             actions.extend((name,lambda k=kind:sp.Popen(['/usr/bin/evms-center','--office-launch',k])) for kind,name,*_ in OFFICE_APPS)
             actions.extend(((t.get_name() or 'Fenster')[:55],lambda t=t:self.activate(t)) for t in self.tasks)
             actions.append(('Abmelden oder ausschalten',lambda:sp.Popen(['xfce4-session-logout'])))
@@ -1463,11 +1493,12 @@ class Dock:
             item=self.items[i][2]
             try:
                 windows=self.targets.get(self.ids[i],[]) if i<len(self.ids) else item
+                self.screen.force_update()
                 live=[x for x in self.screen.get_windows() if not x.is_skip_tasklist() and x.get_pid()!=os.getpid()]
                 if self.items[i][0]=='Firefox':windows=[x for x in live if task_key(x)=='firefox']
                 else:windows=[x for x in windows if x in live]
                 if len(windows)>1:
-                    if not self.picker:Switcher(self,windows)
+                    GLib.idle_add(self.choose_windows,windows)
                 elif windows:self.activate(windows[0],select=True)
                 elif i>=len(self.ids):return True
                 elif self.items[i][0]=='Firefox' and item:
@@ -1635,6 +1666,25 @@ def snip():
 
 # The shortcut forwards a request to the desktop process. Only that process
 # owns the clipboard, so the helper can exit without losing the selection.
+def snip_launcher():
+    directory=Path(GLib.get_user_data_dir())/'applications'
+    directory.mkdir(parents=True,exist_ok=True)
+    file=directory/'evms-snip.desktop'
+    try:
+        with file.open('x') as out:
+            out.write("""[Desktop Entry]
+Type=Application
+Name=EVMS-Schere
+GenericName=Bildschirmausschnitt
+Keywords=Snipping Tool;Screenshot;Schere;Bildschirmausschnitt;
+Exec=/usr/bin/evms-center --snip
+Icon=edit-cut
+Terminal=false
+OnlyShowIn=XFCE;
+Categories=Utility;Graphics;
+""")
+    except FileExistsError:pass
+
 def snip_listener():
     app=Gio.Application(application_id='de.evms.Desktop.Snip')
     app.connect('activate',lambda *_:GLib.timeout_add(180,snip))
@@ -1660,7 +1710,7 @@ def page(center):
     d=load()
     center.note('Klicken und ziehen zum Verschieben. Zum Schreiben direkt in die Notiz klicken. Die Positionen bleiben lokal gespeichert.')
     boxes={}
-    for k,name in [('dock','Schwebendes Dock mit Zoom (ohne Platzreservierung)'),('closeCorner','Aktives Fenster per Klick ganz unten rechts schließen'),('calendar','Kalender'),('storage','Speicherplatz'),('note','Notizzettel')]:
+    for k,name in [('dock','Schwebendes Dock mit Zoom (ohne Platzreservierung)'),('closeCorner','Schreibtisch anzeigen · Klick ganz unten rechts'),('calendar','Kalender'),('storage','Speicherplatz'),('note','Notizzettel')]:
         box=Gtk.CheckButton(label=name)
         box.set_active(enabled(d,k))
         boxes[k]=box
@@ -1713,6 +1763,7 @@ def page(center):
         try:message=snip_shortcut()
         except (OSError,sp.SubprocessError):message='Tastenkombination konnte nicht eingerichtet werden.'
         center.dialog(message)
+    center.action('EVMS-Schere · Bildschirmausschnitt starten',lambda:sp.Popen(['/usr/bin/evms-center','--snip']))
     center.action('Ausschnitt · Super + Umschalt + S einrichten',shortcut)
     center.action('Anordnung zurücksetzen',lambda:commit(order=ORDER,**{'pos_'+k:None for k in NAMES}))
 def signalpath():
