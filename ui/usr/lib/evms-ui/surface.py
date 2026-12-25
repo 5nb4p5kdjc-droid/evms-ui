@@ -1115,6 +1115,173 @@ def panel_cmd(start):
 def dockdesign():
     try:return channel.validate(channel.read(channel.LAST,{}))['values'].get('dock',{})
     except channel.NETFAIL:return {}
+def app_key(name):
+    key=(name or '').casefold().removesuffix('.desktop').split('.')[-1]
+    if key in ('firefox','firefox-esr','firefox-nightly','firefox-beta','firefox-bin'):return 'firefox'
+    return key
+
+def task_key(task):
+    key=app_key(getattr(task,"get_class_group_name",lambda:None)())
+    instance=app_key(getattr(task,"get_class_instance_name",lambda:None)())
+    if 'firefox' in (key,instance):return 'firefox'
+    return key or instance or str(task.get_xid())
+
+def dock_groups(ids,pins,tasks,limit):
+    groups={}
+    for task in tasks:groups.setdefault(task_key(task),[]).append(task)
+    items=[]
+    targets={}
+    for pin in ids:
+        title,pix,app=pins[pin]
+        key=app_key(Path(app.get_executable() or '').name) if app else ''
+        if pin=='4' and not app:key='firefox'
+        if key and key not in ('xdg-open','env','sh','python3','exo-open'):
+            targets[pin]=groups.pop(key,[])
+        items.append(('Firefox' if key=='firefox' else title,pix,app))
+    for key,windows in list(groups.items())[:limit]:
+        first=windows[0]
+        items.append(('Firefox' if key=='firefox' else first.get_name() or 'Fenster',first.get_icon(),windows))
+    return items,targets
+
+def badge(c,x,y,count):
+    if not count:return
+    value=str(count) if count<100 else '99+'
+    r=8 if count<10 else 11
+    glass.outline(c,x-r,y-8,2*r,16,8)
+    c.set_source_rgba(.06,.12,.20,.97);c.fill_preserve()
+    c.set_line_width(1);c.set_source_rgba(1,1,1,.75);c.stroke()
+    text(c,value,x,y+3.4,10,bold=True,center=True,limit=2*r-4)
+
+class Switcher:
+    def __init__(self,dock,tasks):
+        self.dock=dock
+        self.tasks=list(tasks)
+        self.index=0
+        self.offset=0
+        self.monitor=dock.monitor
+        a,b,W,H=dock.monitor
+        self.width=min(438,W-20)
+        self.visible=max(1,min(len(tasks),8,(H-90)//46))
+        self.x=(W-self.width)//2
+        self.y=(H-56-46*self.visible)//2
+        root=Gdk.get_default_root_window()
+        shot=Gdk.pixbuf_get_from_window(root,a,b,W,H)
+        # Keep only a low-resolution backdrop. No file or clipboard access.
+        self.blur=shot.scale_simple(max(1,W//36),max(1,H//36),GdkPixbuf.InterpType.BILINEAR) if shot else None
+        self.win=w=Gtk.Window(type=Gtk.WindowType.POPUP)
+        w.set_app_paintable(True);w.set_keep_above(True)
+        w.set_default_size(W,H);w.move(a,b)
+        w.add_events(Gdk.EventMask.BUTTON_PRESS_MASK|Gdk.EventMask.POINTER_MOTION_MASK|Gdk.EventMask.SCROLL_MASK)
+        w.connect('draw',self.draw)
+        w.connect('key-press-event',self.key)
+        w.connect('button-press-event',self.click)
+        w.connect('motion-notify-event',self.motion)
+        w.connect('scroll-event',self.scroll)
+        w.connect('grab-broken-event',lambda *_:self.close())
+        w.show_all()
+        self.seat=w.get_display().get_default_seat()
+        dock.picker=self
+        result=self.seat.grab(w.get_window(),Gdk.SeatCapabilities.POINTER|Gdk.SeatCapabilities.KEYBOARD,False,None,None,None,None)
+        if result!=Gdk.GrabStatus.SUCCESS:self.close()
+        else:self.timeout=GLib.timeout_add_seconds(45,self.expire)
+    def expire(self):
+        self.timeout=None
+        self.close()
+        return False
+    def close(self,choose=False):
+        if self.dock.picker is self:
+            self.dock.picker=None
+            if getattr(self,'timeout',None):GLib.source_remove(self.timeout)
+            self.seat.ungrab()
+            self.win.destroy()
+            self.blur=None
+            task=self.tasks[self.index]
+            if choose and task in self.dock.screen.get_windows():
+                self.dock.activate(task,select=True)
+        return True
+    def draw(self,w,c):
+        if self.blur:
+            c.save()
+            c.scale(w.get_allocated_width()/self.blur.get_width(),w.get_allocated_height()/self.blur.get_height())
+            Gdk.cairo_set_source_pixbuf(c,self.blur,0,0)
+            c.get_source().set_extend(cairo.EXTEND_PAD);c.paint();c.restore()
+        c.set_source_rgba(.01,.025,.065,.52 if self.blur else 1);c.paint()
+        x,y,W=self.x,self.y,self.width
+        panel(c,x,y,W,56+46*self.visible,20)
+        text(c,'Fenster auswählen',x+20,y+28,15,bold=True)
+        text(c,f'{self.index+1} / {len(self.tasks)}',x+W-56,y+28,12,center=True)
+        for k,task in enumerate(self.tasks[self.offset:self.offset+self.visible]):
+            top=y+42+46*k
+            if k+self.offset==self.index:
+                glass.outline(c,x+10,top,W-20,42,12)
+                c.set_source_rgba(.38,.69,1,.32);c.fill()
+            pix=task.get_mini_icon()
+            if pix:
+                Gdk.cairo_set_source_pixbuf(c,pix,x+22,top+21-pix.get_height()/2);c.paint()
+            title=(task.get_name() or 'Fenster').replace('\n',' ')
+            if len(title)>51:title=title[:48]+'…'
+            text(c,title,x+52,top+26,14,limit=W-76)
+        return True
+    def pick(self,e):
+        k=int((e.y-self.y-42)//46)
+        if self.x+10<=e.x<self.x+self.width-10 and 0<=k<self.visible:return k+self.offset
+    def motion(self,w,e):
+        index=self.pick(e)
+        if index is not None:self.index=index;w.queue_draw()
+        return True
+    def click(self,w,e):
+        index=self.pick(e)
+        if index is None or e.button!=1:return self.close()
+        self.index=index
+        return self.close(True)
+    def step(self,delta):
+        self.index=(self.index+delta)%len(self.tasks)
+        self.offset=clamp(self.offset,self.index-self.visible+1,self.index)
+        self.win.queue_draw()
+        return True
+    def scroll(self,w,e):
+        return self.step(-1 if e.direction==Gdk.ScrollDirection.UP else 1)
+    def key(self,w,e):
+        if e.keyval==Gdk.KEY_Escape:return self.close()
+        if e.keyval in (Gdk.KEY_Return,Gdk.KEY_KP_Enter):return self.close(True)
+        if e.keyval in (Gdk.KEY_Tab,Gdk.KEY_Down,Gdk.KEY_Up):return self.step(-1 if e.keyval==Gdk.KEY_Up else 1)
+        return True
+
+class CloseCorner:
+    def __init__(self,dock):
+        self.dock=dock
+        self.pressed=None
+        self.cooldown=0
+        self.win=w=newwin(True,overlay=True)
+        w.set_title('EVMS · Aktives Fenster schließen')
+        w.connect('draw',lambda _,c:(fresh(c),True)[1])
+        w.connect('button-press-event',self.press)
+        w.connect('button-release-event',self.release)
+    def target(self):
+        from gi.repository import Wnck
+        task=self.dock.screen.get_active_window()
+        if (task and not task.is_skip_tasklist() and not task.is_minimized()
+            and task.get_window_type()==Wnck.WindowType.NORMAL
+            and task.get_actions() & Wnck.WindowActions.CLOSE):
+            return task
+    def update(self,enabled):
+        if not enabled or self.dock.picker or Snip.current or not self.target():
+            self.win.hide()
+            self.pressed=None
+            return
+        a,b,W,H=self.dock.monitor
+        put(self.win,a+W-9,b+H-9,9,9)
+    def press(self,w,e):
+        self.pressed=self.target() if time.monotonic()>=self.cooldown and e.button==1 and e.type==Gdk.EventType.BUTTON_PRESS else None
+        return True
+    def release(self,w,e):
+        task,self.pressed=self.pressed,None
+        if task and e.button==1 and 0<=e.x<9 and 0<=e.y<9 and task==self.target():
+            self.cooldown=time.monotonic()+.55
+            task.close(e.time)
+        return True
+
+
 class Dock:
     def __init__(self):
         gi.require_version('Wnck','3.0')
@@ -1130,7 +1297,10 @@ class Dock:
         self.native_requested=False
         self.items=[]
         self.ids=[]
-        self.targets=[]
+        self.targets={}
+        self.picker=None
+        self.corner=CloseCorner(self)
+        self.opening_until=0.
         self.tide=Tide()
         self.since=0.
         self.lasttarget=0.
@@ -1153,6 +1323,11 @@ class Dock:
         w.connect('button-release-event',self.release)
     def update(self,d,rs):
         r=primary(rs,d.get('side'))
+        self.monitor=r
+        try:self.corner.update(d.get('closeCorner',True) and self.win.get_screen().is_composited())
+        except (AttributeError,TypeError,GLib.Error):self.corner.win.hide()
+        if self.picker and (r!=self.picker.monitor or any(t not in self.screen.get_windows() for t in self.picker.tasks)):
+            self.picker.close()
         if not enabled(d,'dock') or not self.win.get_screen().is_composited():
             if self.running or not self.native_requested:panel_cmd(True)
             self.native_requested=True
@@ -1173,8 +1348,7 @@ class Dock:
         tasks=[x for x in self.screen.get_windows() if not x.is_skip_tasklist() and x.get_pid()!=os.getpid()]
         self.tasks=tasks
         n=max(1,int(W/42)-len(self.ids)-3)
-        self.items=[self.pins[i] for i in self.ids]
-        self.items.extend((x.get_name() or 'Fenster',x.get_icon(),x) for x in tasks[:n])
+        self.items,self.targets=dock_groups(self.ids,self.pins,tasks,n)
         width=min(W,int(55*(len(self.items)+2.4)+50))
         height=166
         put(self.win,a+(W-width)//2,b+H-height,width,height)
@@ -1201,6 +1375,10 @@ class Dock:
         hint=self.hovered if time.monotonic()-self.since>.55 else None
         image=cairo.ImageSurface(cairo.FORMAT_ARGB32,W,H)
         self.geo,width=dockpaint(cairo.Context(image),W,H,icons,title,self.gap,self.tone,self.tide.center.x,self.tide.power.x,hint,self.held,bounce,self.tide.tail.x,self.zoom,self.wave,self.lift)
+        ctx=cairo.Context(image)
+        for i,(x,y,sz) in enumerate(self.geo):
+            windows=self.targets.get(self.ids[i],[]) if i<len(self.ids) else self.items[i][2]
+            if windows:badge(ctx,x+.34*sz,y-.34*sz,len(windows))
         draw_shaped(w,c,image)
         mask=(max(0,int((W-width)/2)),max(0,H-self.gap-83),int(width),88)
         if mask!=self.shape:
@@ -1253,9 +1431,9 @@ class Dock:
     def leave(self,w,e):
         if self.press_at is None:self.hovered=None
         self.animate()
-    def activate(self,task):
+    def activate(self,task,select=False):
         tm=Gtk.get_current_event_time()
-        if task.is_active():task.minimize()
+        if not select and task.is_active():task.minimize()
         else:
             ws=task.get_workspace()
             if ws and ws!=self.screen.get_active_workspace():ws.activate(tm)
@@ -1284,7 +1462,18 @@ class Dock:
             self.animate()
             item=self.items[i][2]
             try:
-                if i>=len(self.ids):self.activate(item)
+                windows=self.targets.get(self.ids[i],[]) if i<len(self.ids) else item
+                live=[x for x in self.screen.get_windows() if not x.is_skip_tasklist() and x.get_pid()!=os.getpid()]
+                if self.items[i][0]=='Firefox':windows=[x for x in live if task_key(x)=='firefox']
+                else:windows=[x for x in windows if x in live]
+                if len(windows)>1:
+                    if not self.picker:Switcher(self,windows)
+                elif windows:self.activate(windows[0],select=True)
+                elif i>=len(self.ids):return True
+                elif self.items[i][0]=='Firefox' and item:
+                    if time.monotonic()>=self.opening_until:
+                        item.launch([],None)
+                        self.opening_until=time.monotonic()+5
                 elif self.ids[i]=='start':sp.Popen(['xfce4-appfinder'])
                 elif item:item.launch([],None)
                 else:raise ValueError('Diese Anwendung fehlt auf dem Rechner.')
@@ -1305,6 +1494,7 @@ class Desktop:
         except Exception:
             traceback.print_exc()
             if self.dock:
+                self.dock.corner.win.hide()
                 self.dock.win.hide()
                 if self.dock.running:panel_cmd(True)
             self.dock=None
@@ -1470,7 +1660,7 @@ def page(center):
     d=load()
     center.note('Klicken und ziehen zum Verschieben. Zum Schreiben direkt in die Notiz klicken. Die Positionen bleiben lokal gespeichert.')
     boxes={}
-    for k,name in [('dock','Schwebendes Dock mit Zoom (ohne Platzreservierung)'),('calendar','Kalender'),('storage','Speicherplatz'),('note','Notizzettel')]:
+    for k,name in [('dock','Schwebendes Dock mit Zoom (ohne Platzreservierung)'),('closeCorner','Aktives Fenster per Klick ganz unten rechts schließen'),('calendar','Kalender'),('storage','Speicherplatz'),('note','Notizzettel')]:
         box=Gtk.CheckButton(label=name)
         box.set_active(enabled(d,k))
         boxes[k]=box

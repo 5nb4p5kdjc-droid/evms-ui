@@ -160,3 +160,36 @@ with tempfile.TemporaryDirectory() as h:
         assert 'belegt' in surface.snip_shortcut()
         change.assert_not_called()
     print('PASS: crop, cancel, clipboard and shortcut conflict')
+    from unittest.mock import Mock
+    from types import SimpleNamespace
+    firefox=Mock()
+    firefox.get_executable.return_value='/usr/bin/firefox-esr'
+    pins={'4':('Internet',None,firefox)}
+    tabs=[]
+    for name in ('Firefox','firefox-esr','org.mozilla.firefox','Editor','Editor'):
+        task=Mock()
+        task.get_class_group_name.return_value=name
+        task.get_class_instance_name.return_value=name
+        task.get_name.return_value=name
+        task.get_mini_icon.return_value=None
+        tabs.append(task)
+    items,targets=surface.dock_groups(['4'],pins,tabs,5)
+    assert len(items)==2 and items[0][0]=='Firefox'
+    assert targets['4']==tabs[:3] and items[1][2]==tabs[3:]
+    dock=Mock()
+    dock.monitor=(0,0,800,600)
+    dock.screen.get_windows.return_value=tabs
+    picker=surface.Switcher(dock,tabs[:3])
+    assert dock.picker is picker
+    picker.step(1)
+    picker.close(True)
+    dock.activate.assert_called_once_with(tabs[1],select=True)
+    corner=surface.CloseCorner(dock)
+    event=SimpleNamespace(x=5,y=6,button=1,time=123,type=surface.Gdk.EventType.BUTTON_PRESS)
+    with patch.object(corner,'target',side_effect=[tabs[0],tabs[1],tabs[2],tabs[2]]):
+        corner.press(None,event);corner.release(None,event)
+        tabs[0].close.assert_not_called();tabs[1].close.assert_not_called()
+        corner.press(None,event);corner.release(None,event)
+        tabs[2].close.assert_called_once_with(123)
+    corner.win.destroy()
+    print('PASS: grouped browsers, picker activation and guarded close corner')
