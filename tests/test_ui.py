@@ -21,6 +21,17 @@ with tempfile.TemporaryDirectory() as h:
         center.install_software('onlyoffice');launch.assert_not_called()
     with patch.object(surface,'software_verified_package',return_value=(Path(h)/'checked.deb','9.0')),patch.object(center,'dialog',return_value=True),patch.object(center,'launch') as launch:
         center.install_software('onlyoffice');launch.assert_called_once_with('gdebi-gtk',str(Path(h)/'checked.deb'))
+    # Explicit, one-time system installation; downloaded UI does not start root code itself.
+    with patch.object(surface,'system_installed',return_value=''),patch.object(surface,'system_package_ready',return_value=True),patch.object(center,'dialog',return_value=False),patch.object(center,'launch') as launch:
+        center.setup_system();launch.assert_not_called()
+    with patch.object(surface,'system_installed',return_value=''),patch.object(surface,'system_package_ready',return_value=True),patch.object(center,'dialog',return_value=True),patch.object(center,'launch') as launch:
+        center.setup_system();launch.assert_called_once_with('gdebi-gtk',str(surface.SYSTEM_ROOT/'system.deb'))
+    with patch.object(surface,'system_installed',return_value=''),patch.object(surface,'system_package_ready',return_value=False),patch.object(surface,'system_package_schedule') as schedule:
+        center.setup_system();schedule.assert_called_once()
+    with patch.object(surface,'system_installed',return_value='1.0.0-1'),patch.object(surface,'system_timer_active',return_value=True),patch.object(center,'dialog',return_value=True),patch.object(center,'launch') as launch:
+        center.toggle_system();launch.assert_called_once_with('/usr/bin/pkexec','/usr/bin/systemctl','disable','--now',surface.SYSTEM_TIMER)
+    with patch.object(surface,'system_installed',return_value='1.0.0-1'),patch.object(surface,'software_download') as download:
+        surface.software_check(True);download.assert_not_called()
     # Old data survives migration. Rich text survives reload, attachments and backups round-trip.
     file=p/'test-notes.json';file.write_text(json.dumps([{'id':'legacy','title':'Alte Notiz','body':'Hallo Welt'}]));notes=api['NoteStore'](file);assert notes.get('legacy')['body']=='Hallo Welt'
     book=notes.add_book('Arbeit');sec=notes.add_section(book['id'],'Projekte');n=notes.add(sec['id']);n['title']='Planung';n['body']='Projekt starten';notes.save()

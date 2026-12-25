@@ -1,0 +1,11 @@
+Package: evms-system-automation
+Version: 1.0.0-1
+Architecture: all
+Section: admin
+Priority: optional
+Maintainer: EVMS <desktop@evms.invalid>
+Depends: python3 (>= 3.11), apt, dpkg, gpg, ca-certificates, systemd
+Description: Explicitly approved EVMS ONLYOFFICE system automation
+ Once installed by an administrator, a systemd timer checks only the approved
+ ONLYOFFICE Desktop Editors manufacturer source. No user-writable scripts,
+ remote command execution, general system upgrades, or new trust roots.

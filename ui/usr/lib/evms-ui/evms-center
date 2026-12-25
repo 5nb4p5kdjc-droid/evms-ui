@@ -464,7 +464,17 @@ class Center(Gtk.Window):
     def software_page(self):
         self.page("Programme")
         self.software_index=self.tabs.get_n_pages()-1
-        self.note("EVMS lädt die hinterlegten Herstellerpakete automatisch. Installation und Systemupdates bestätigst du selbst.")
+        self.note("Automatische ONLYOFFICE-Systeminstallation · einmalige Administratorfreigabe")
+        self.system_label=Gtk.Label(xalign=0,wrap=True,max_width_chars=52)
+        self.box.add(self.system_label)
+        self.system_button=Gtk.Button()
+        self.system_button.connect("clicked",self.setup_system)
+        self.box.add(self.system_button)
+        self.system_toggle=Gtk.Button()
+        self.system_toggle.connect("clicked",self.toggle_system)
+        self.box.add(self.system_toggle)
+        self.note("Der getrennte Systemdienst installiert und aktualisiert nur ONLYOFFICE aus der geprüften Herstellerquelle. Andere Systemprogramme benötigen eine eigene Freigabe.")
+        self.note("Alternativ: EVMS lädt die Herstellerpakete automatisch, du installierst sie selbst.")
         self.software_rows={}
         for key,spec in surface.SOFTWARE.items():
             self.note(spec['name'])
@@ -485,6 +495,25 @@ class Center(Gtk.Window):
         self.refresh_software()
         GLib.timeout_add_seconds(3,self.refresh_software)
 
+    def setup_system(self,*_):
+        try:
+            if surface.system_installed():return
+            if surface.system_package_ready():
+                if self.dialog("Systemautomation einmalig installieren? Danach darf der root-eigene Debian-Dienst ONLYOFFICE und nötige Paketabhängigkeiten automatisch installieren und aktualisieren. Andere Programme bleiben ausgeschlossen. Die System-Paketverwaltung fragt jetzt nach Administratorrechten.",True):
+                    try:self.launch("gdebi-gtk",str(surface.SYSTEM_ROOT/"system.deb"))
+                    except FileNotFoundError:
+                        self.dialog('GDebi fehlt. Installiere das bereits geprüfte Paket im Terminal: sudo apt install "$HOME/.config/evms-desktop/system-automation/system.deb"')
+            else:surface.system_package_schedule()
+        except (OSError,ValueError,sp.SubprocessError) as err:self.dialog(str(err))
+
+    def toggle_system(self,*_):
+        if not surface.system_installed():return
+        active=surface.system_timer_active()
+        prompt="Automatische Systeminstallation pausieren? Eine laufende Installation darf noch fertig werden." if active else "Automatische ONLYOFFICE-Systeminstallation wieder aktivieren?"
+        if self.dialog(prompt,True):
+            try:self.launch("/usr/bin/pkexec","/usr/bin/systemctl","disable" if active else "enable","--now",surface.SYSTEM_TIMER)
+            except OSError:self.dialog("Bitte im Terminal: sudo systemctl "+("disable" if active else "enable")+" --now "+surface.SYSTEM_TIMER)
+
     def toggle_software(self,*_):
         if surface.SOFTWARE_PAUSE.exists():
             surface.SOFTWARE_PAUSE.unlink()
@@ -498,6 +527,13 @@ class Center(Gtk.Window):
         else:surface.software_schedule(True)
 
     def refresh_software(self):
+        installed=surface.system_installed()
+        active=bool(installed) and surface.system_timer_active()
+        self.system_label.set_text(("Aktiv · "+surface.system_state()) if active else ("Systemdienst installiert · pausiert" if installed else surface.system_preparation()))
+        self.system_button.set_label("Systempaket installiert" if installed else ("Geprüftes Systempaket einmalig installieren …" if surface.system_package_ready() else "Systemautomation herunterladen und prüfen"))
+        self.system_button.set_sensitive(not installed)
+        self.system_toggle.set_label("Systemautomation pausieren" if active else "Systemautomation aktivieren")
+        self.system_toggle.set_sensitive(bool(installed))
         paused=surface.SOFTWARE_PAUSE.exists()
         self.software_toggle.set_label("Automatische Downloads aktivieren" if paused else "Automatische Downloads pausieren")
         for key,(label,button) in self.software_rows.items():
@@ -505,7 +541,9 @@ class Center(Gtk.Window):
             receipt=surface.software_receipt(key)
             label.set_text(("Pausiert · " if paused else "")+state.get("message","Erste automatische Prüfung steht aus.")+
                 (" · "+str(state["version"]) if "version" in state else ""))
-            button.set_sensitive(receipt is not None and state.get("state")=="ready")
+            if key=="onlyoffice" and installed:
+                label.set_text("Systemdienst · "+("automatisch" if active else "pausiert"))
+            button.set_sensitive(not (key=="onlyoffice" and installed) and receipt is not None and state.get("state")=="ready")
         return True
 
     def install_software(self,key):
@@ -1080,6 +1118,8 @@ if __name__=="__main__":
         sys.exit(0 if wallpaper(sys.argv[2]) else 1)
     elif sys.argv[1:] in (["--widgets"],["--widgets","--refresh"]):
         if active(): widgets()
+    elif sys.argv[1:]==["--system-package"]:
+        if active():surface.system_package_prepare()
     elif sys.argv[1:] in (["--software-check"],["--software-check","--now"]):
         if active():surface.software_check("--now" in sys.argv)
     elif sys.argv[1:]==["--office-notes"]:open_notes()

@@ -38,3 +38,35 @@ if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+-[0-9]+',version):
 files={f.name:f.read_text(encoding='utf-8') for f in (ui/'usr/lib/evms-ui').iterdir()}
 data=dict(schema=1,product='evms-ui',version=version,issued=int(time.time()),files=files)
 (p/'payload.json').write_text(json.dumps(data,ensure_ascii=False,sort_keys=True),encoding='utf-8')
+
+
+# Separate, explicitly administrator-installed system package. It is never contained
+# in the auto-applied four-file UI payload. Future root code requires a new approval.
+system=Path('system')
+sysallowed={'DEBIAN/control','DEBIAN/postinst','DEBIAN/prerm','DEBIAN/postrm',
+            'usr/lib/evms-system-automation/worker.py',
+            'usr/lib/systemd/system/evms-system-automation.service',
+            'usr/lib/systemd/system/evms-system-automation.timer'}
+if any(f.is_symlink() for f in system.rglob('*')) or {str(f.relative_to(system)) for f in system.rglob('*') if f.is_file()}!=sysallowed:
+    raise SystemExit('Unexpected system package contents')
+for name in sysallowed:
+    f=system/name
+    f.chmod(0o755 if name in ('DEBIAN/postinst','DEBIAN/prerm','DEBIAN/postrm') else 0o644)
+    if f.suffix=='.py':compile(f.read_bytes(),str(f),'exec')
+    if f.parent.name=='DEBIAN' and f.name!='control':subprocess.run(['/bin/sh','-n',str(f)],check=True)
+sysout=p/'system'
+sysout.mkdir()
+import os
+system_env=dict(os.environ)
+try:
+    system_env['SOURCE_DATE_EPOCH']=subprocess.check_output(['git','log','-1','--pretty=%ct','--','system'],text=True).strip() or '0'
+except subprocess.CalledProcessError:
+    system_env['SOURCE_DATE_EPOCH']='0'
+subprocess.run(['dpkg-deb','--root-owner-group','-Zxz','--build',str(system),str(sysout)],check=True,env=system_env)
+sysdeb,=sysout.glob('*.deb')
+assert subprocess.check_output(['dpkg-deb','-f',str(sysdeb),'Package'],text=True).strip()=='evms-system-automation'
+sysversion=subprocess.check_output(['dpkg-deb','-f',str(sysdeb),'Version'],text=True).strip()
+import base64
+binary=sysdeb.read_bytes()
+(p/'system-payload.json').write_text(json.dumps(dict(schema=1,product='evms-system-automation',version=sysversion,issued=int(time.time()),
+    sha256=hashlib.sha256(binary).hexdigest(),deb=base64.b64encode(binary).decode('ascii')),sort_keys=True),encoding='utf-8')

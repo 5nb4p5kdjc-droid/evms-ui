@@ -562,9 +562,93 @@ def software_download(key,force=False):
                 software_status(key,'ready','Geprüftes Paket ist bereit.',version=receipt['version'])
         except (OSError,ValueError,sp.SubprocessError, __import__('http.client',fromlist=['HTTPException']).HTTPException) as err:
             software_status(key,'error','Abruf nicht möglich. '+(str(err) if isinstance(err,ValueError) else 'Herstellerquelle oder Verbindung prüfen.'))
+# The root package is a separate, explicitly administrator-approved installation.
+# It is never executed or updated by the unprivileged signed UI channel.
+SYSTEM_PACKAGE='evms-system-automation'
+SYSTEM_VERSION='1.0.0-1'
+SYSTEM_TIMER='evms-system-automation.timer'
+SYSTEM_ROOT=P/'system-automation'
+SYSTEM_URL='https://raw.githubusercontent.com/5nb4p5kdjc-droid/evms-ui/updates/system-automation.json'
+SYSTEM_IDENTITY='https://github.com/5nb4p5kdjc-droid/evms-ui/.github/workflows/release.yml@refs/heads/main'
+def system_installed():
+    try:return software_installed(SYSTEM_PACKAGE)
+    except (OSError,sp.SubprocessError):return ''
+def system_timer_active():
+    try:return sp.run(['/usr/bin/systemctl','is-active','--quiet',SYSTEM_TIMER],timeout=3,stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode==0
+    except (OSError,sp.SubprocessError):return False
+def system_state():
+    try:
+        value=json.loads(Path('/var/lib/evms-system-automation/status.json').read_text())
+        if type(value)==dict and isinstance(value.get('message'),str):return value['message'][:240]
+    except (OSError,ValueError):pass
+    return 'Erster Systemabruf steht aus.'
+def system_preparation():
+    try:return (SYSTEM_ROOT/'status.txt').read_text()[:240]
+    except OSError:return 'Systempaket muss einmalig eingerichtet werden.'
+def system_package_ready():
+    try:
+        receipt=json.loads((SYSTEM_ROOT/'receipt.json').read_text())
+        path=SYSTEM_ROOT/'system.deb'
+        return (receipt['version']==SYSTEM_VERSION and receipt['sha256']==software_hash(path)
+                and software_package_info(path)==dict(package=SYSTEM_PACKAGE,version=SYSTEM_VERSION,architecture='all'))
+    except (OSError,ValueError,TypeError,KeyError,sp.SubprocessError):return False
+def system_fetch(url,limit):
+    import urllib.request
+    req=urllib.request.Request(url,headers={'User-Agent':'EVMS-Desktop','Cache-Control':'no-cache'})
+    with urllib.request.build_opener(channel.NoRedirect()).open(req,timeout=25) as response:
+        if response.status!=200 or response.geturl()!=url:raise ValueError('Quelle nicht erreichbar.')
+        data=response.read(limit+1)
+    if len(data)>limit:raise ValueError('Datei ist zu groß.')
+    return json.loads(data)
+def system_package_prepare():
+    import base64,hashlib,fcntl,tempfile,http.client
+    if os.getuid()==0 or system_installed():return
+    SYSTEM_ROOT.mkdir(mode=0o700,parents=True,exist_ok=True)
+    with (SYSTEM_ROOT/'lock').open('a') as lock:
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:return
+        glass.write(SYSTEM_ROOT/'status.txt','Systempaket wird geladen und signaturgeprüft …')
+        try:
+            repo=system_fetch('https://api.github.com/repos/5nb4p5kdjc-droid/evms-ui',131072)
+            if repo['id']!=1510708887 or repo['owner']['id']!=373318680 or repo['full_name']!='5nb4p5kdjc-droid/evms-ui':
+                raise ValueError('Unbekannte EVMS-Projektquelle.')
+            env=system_fetch(SYSTEM_URL,512*1024)
+            if set(env)!=set(('payload','bundle')) or any(type(v)!=str for v in env.values()):raise ValueError('Ungültiger Signaturnachweis.')
+            with tempfile.TemporaryDirectory(dir=SYSTEM_ROOT) as d:
+                stage=Path(d)
+                for name in ('payload','bundle'):(stage/(name+'.json')).write_text(env[name],encoding='utf-8')
+                sp.run(['/usr/bin/cosign','verify-blob','--bundle','bundle.json','--certificate-identity',SYSTEM_IDENTITY,
+                    '--certificate-oidc-issuer','https://token.actions.githubusercontent.com','payload.json'],
+                    cwd=stage,check=True,timeout=90,stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL,
+                    env={'HOME':str(Path.home()),'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'})
+                data=json.loads(env['payload'])
+                if (set(data)!=set(('schema','product','version','issued','sha256','deb')) or data['schema']!=1
+                    or data['product']!=SYSTEM_PACKAGE or data['version']!=SYSTEM_VERSION or type(data['issued'])!=int
+                    or not -900<=time.time()-data['issued']<=45*86400):raise ValueError('Systempaketversion oder Signaturalter nicht freigegeben.')
+                binary=base64.b64decode(data['deb'],validate=True)
+                if not 0<len(binary)<=256*1024 or hashlib.sha256(binary).hexdigest()!=data['sha256']:raise ValueError('Paketprüfsumme stimmt nicht.')
+                path=stage/'system.deb';path.write_bytes(binary)
+                if software_package_info(path)!=dict(package=SYSTEM_PACKAGE,version=SYSTEM_VERSION,architecture='all'):
+                    raise ValueError('Paketidentität stimmt nicht.')
+                os.replace(path,SYSTEM_ROOT/'system.deb')
+                glass.write(SYSTEM_ROOT/'receipt.json',json.dumps(dict(version=SYSTEM_VERSION,sha256=data['sha256'])))
+                glass.write(SYSTEM_ROOT/'status.txt','Signatur geprüft · Systempaket bereit zur einmaligen Installation.')
+        except (OSError,ValueError,KeyError,TypeError,sp.SubprocessError,http.client.HTTPException):
+            glass.write(SYSTEM_ROOT/'status.txt','Systempaket konnte nicht sicher geladen werden. Bitte erneut versuchen.')
+def system_package_schedule():
+    sp.Popen(['/usr/bin/evms-center','--system-package'],stdout=sp.DEVNULL,stderr=sp.DEVNULL,start_new_session=True)
+
 def software_check(force=False):
     if not SOFTWARE_PAUSE.exists():
-        for key in SOFTWARE:software_download(key,force)
+        installed=system_installed()
+        # Stage the tiny signed system installer automatically, but never start it as root.
+        if not installed and not system_package_ready():
+            try:recent=time.time()-(SYSTEM_ROOT/'status.txt').stat().st_mtime<3600
+            except OSError:recent=False
+            if force or not recent:system_package_prepare()
+        for key in SOFTWARE:
+            if key=='onlyoffice' and installed:continue
+            software_download(key,force)
 def software_schedule(force=False):
     if not SOFTWARE_PAUSE.exists():
         try:sp.Popen(['/usr/bin/evms-center','--software-check']+(['--now'] if force else []),stdout=sp.DEVNULL,stderr=sp.DEVNULL,start_new_session=True)

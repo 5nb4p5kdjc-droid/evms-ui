@@ -1,0 +1,17 @@
+[Unit]
+Description=EVMS approved ONLYOFFICE installation and updates
+Wants=network-online.target
+After=network-online.target
+ConditionPathIsDirectory=/var/lib/dpkg
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -I -B /usr/lib/evms-system-automation/worker.py
+StateDirectory=evms-system-automation
+StateDirectoryMode=0755
+UMask=0022
+PrivateTmp=true
+ProtectHome=true
+# Package managers must finish their transactions; avoid a forced start timeout.
+TimeoutStartSec=infinity
