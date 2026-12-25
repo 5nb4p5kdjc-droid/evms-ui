@@ -35,3 +35,28 @@ if '--live-bus' in sys.argv:
     assert glass.panel_terminate(False) is False
     assert glass.panel_terminate(True) is False
 print('PASS: absent panel, race/disconnect, silent restart, no duplicate panel start')
+
+if '--live-bus' in sys.argv:
+    import subprocess
+    loop=GLib.MainLoop()
+    signals=[]
+    def received():
+        signals.append(True)
+        loop.quit()
+        return False
+    with patch.object(surface,'snip',received):
+        app=surface.snip_listener()
+        assert not app.get_is_remote()
+        child=subprocess.Popen([sys.executable,'-IB','-c',"""
+import sys
+sys.path.insert(0,sys.argv[1])
+import surface
+app=surface.snip_listener()
+assert app.get_is_remote()
+app.activate()
+app.get_dbus_connection().flush_sync(None)
+""",sys.path[0]])
+        GLib.timeout_add_seconds(8,loop.quit)
+        loop.run()
+        assert child.wait(timeout=5)==0 and signals==[True]
+        print('PASS: shortcut reaches desktop through session bus')

@@ -147,3 +147,16 @@ with tempfile.TemporaryDirectory() as h:
         d.return_value.run.return_value=Gtk.ResponseType.CANCEL;api['quick_action'](None);launch.assert_not_called();d.return_value.run.return_value=Gtk.ResponseType.YES;api['quick_action'](None);launch.assert_called_once_with(['xfce4-session-logout','--halt'])
     window.hide();center.hide();print('PASS: real GTK Office center, shortcut creation, note migration, hierarchy, persistent formatting, undo/redo, checklist, attachments, backup import, HTML export, notch confirmation')
 
+    assert surface.selection((500,-4),(-2,300),400,240)==(0,0,400,240)
+    with patch.object(surface,'capture_preview') as preview:
+        capture=surface.Snip()
+        capture.copy((180,175),(30,55))
+        clip=Gtk.Clipboard.get(surface.Gdk.SELECTION_CLIPBOARD)
+        assert clip.wait_for_image().get_width()==150
+        assert preview.call_args.args[0].get_height()==120
+        surface.Snip().close()
+        assert surface.Snip.current is None and clip.wait_for_image().get_width()==150
+    with patch.object(surface.sp,'check_output',side_effect=['/commands/custom/<Super><Shift>s','existing']),patch.object(surface.sp,'check_call') as change:
+        assert 'belegt' in surface.snip_shortcut()
+        change.assert_not_called()
+    print('PASS: crop, cancel, clipboard and shortcut conflict')

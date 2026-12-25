@@ -1311,6 +1311,160 @@ class Desktop:
         du=shutil.disk_usage(Path.home())
         note=read_note()
         for t in self.tiles:t.update(data,d,rs,(du.total,du.free),note)
+def selection(a,b,width,height):
+    x1,x2=sorted(clamp(int(x),0,width) for x in (a[0],b[0]))
+    y1,y2=sorted(clamp(int(y),0,height) for y in (a[1],b[1]))
+    return x1,y1,x2-x1,y2-y1
+
+def save_capture(image):
+    chooser=Gtk.FileChooserDialog(title='Ausschnitt speichern',action=Gtk.FileChooserAction.SAVE)
+    chooser.add_buttons('Abbrechen',Gtk.ResponseType.CANCEL,'Speichern',Gtk.ResponseType.OK)
+    chooser.set_do_overwrite_confirmation(True)
+    folder=GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)
+    if folder and Path(folder).is_dir():chooser.set_current_folder(folder)
+    chooser.set_current_name(time.strftime('Ausschnitt %Y-%m-%d %H-%M-%S.png'))
+    try:
+        if chooser.run()==Gtk.ResponseType.OK:
+            path=Path(chooser.get_filename())
+            if path.suffix.lower()!='.png':
+                path=Path(str(path)+'.png')
+                if path.exists():raise FileExistsError(str(path))
+            glass.write(path,image.save_to_bufferv('png',[],[])[1])
+    except (OSError,GLib.Error) as err:
+        msg=Gtk.MessageDialog(text=str(err),buttons=Gtk.ButtonsType.OK)
+        msg.run();msg.destroy()
+    finally:chooser.destroy()
+
+def capture_preview(image):
+    pop=Gtk.Window()
+    pop.set_title('Ausschnitt kopiert')
+    pop.set_keep_above(True);pop.set_focus_on_map(False);pop.set_accept_focus(False)
+    pop.set_skip_taskbar_hint(True);pop.set_decorated(False)
+    row=Gtk.Box(spacing=8);row.set_border_width(10);pop.add(row)
+    scale=min(80/image.get_width(),50/image.get_height(),1)
+    row.add(Gtk.Image.new_from_pixbuf(image.scale_simple(max(1,round(image.get_width()*scale)),max(1,round(image.get_height()*scale)),GdkPixbuf.InterpType.BILINEAR)))
+    row.add(Gtk.Label(label='Kopiert · Strg+V'))
+    for title,save in [('Speichern …',True),('×',False)]:
+        button=Gtk.Button(label=title)
+        def done(_,save=save):
+            pop.destroy()
+            if save:save_capture(image)
+        button.connect('clicked',done)
+        row.add(button)
+    x,y,W,H=rects()[0]
+    pop.show_all()
+    pop.move(x+max(0,W-pop.get_size()[0]-24),y+H-pop.get_size()[1]-110)
+    GLib.timeout_add_seconds(9,lambda:(pop.destroy(),False)[1])
+
+class Snip:
+    current=None
+    def __init__(self):
+        root=Gdk.get_default_root_window()
+        self.W,self.H=root.get_width(),root.get_height()
+        self.frame=Gdk.pixbuf_get_from_window(root,0,0,self.W,self.H)
+        if self.frame is None:raise RuntimeError('Bildschirmaufnahme nicht verfügbar')
+        self.scale=self.frame.get_width()/self.W
+        self.start=self.end=None
+        self.win=w=Gtk.Window(type=Gtk.WindowType.POPUP)
+        w.set_app_paintable(True);w.set_keep_above(True)
+        w.set_default_size(self.W,self.H);w.move(0,0)
+        w.add_events(Gdk.EventMask.BUTTON_PRESS_MASK|Gdk.EventMask.BUTTON_RELEASE_MASK|Gdk.EventMask.POINTER_MOTION_MASK)
+        w.connect('draw',self.draw)
+        w.connect('button-press-event',self.press)
+        w.connect('motion-notify-event',self.move)
+        w.connect('button-release-event',self.release)
+        w.connect('key-press-event',self.key)
+        w.connect('grab-broken-event',lambda *_:self.close())
+        w.show_all()
+        self.seat=w.get_display().get_default_seat()
+        cursor=Gdk.Cursor.new_from_name(w.get_display(),'crosshair')
+        Snip.current=self
+        result=self.seat.grab(w.get_window(),Gdk.SeatCapabilities.POINTER|Gdk.SeatCapabilities.KEYBOARD,False,cursor,None,None,None)
+        if result!=Gdk.GrabStatus.SUCCESS:
+            self.close()
+            raise RuntimeError('Auswahl gerade nicht möglich. Bitte erneut versuchen.')
+        self.timeout=GLib.timeout_add_seconds(90,self.expire)
+    def expire(self):
+        self.timeout=None
+        self.close()
+        return False
+    def close(self):
+        if Snip.current is self:
+            Snip.current=None
+            if getattr(self,'timeout',None):GLib.source_remove(self.timeout)
+            self.seat.ungrab();self.win.destroy();self.frame=None
+        return True
+    def draw(self,w,c):
+        c.save();c.scale(1/self.scale,1/self.scale)
+        Gdk.cairo_set_source_pixbuf(c,self.frame,0,0);c.paint();c.restore()
+        c.rectangle(0,0,self.W,self.H)
+        if self.start:
+            x,y,width,height=selection(self.start,self.end,self.W,self.H)
+            c.rectangle(x,y,width,height)
+        c.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+        c.set_source_rgba(.01,.02,.05,.42);c.fill()
+        if self.start:
+            c.set_source_rgb(.55,.85,1);c.set_line_width(1)
+            c.rectangle(x-.5,y-.5,width+1,height+1);c.stroke()
+        else:
+            a,b,W,H=rects()[0]
+            panel(c,a+W/2-190,b+65,380,46,18)
+            text(c,'Bereich ziehen   ·   Enter für alles   ·   Esc abbrechen',a+W/2,b+94,13,center=True)
+        return True
+    def press(self,w,e):
+        if e.button==3:return self.close()
+        if e.button==1:self.start=self.end=(e.x,e.y);w.queue_draw()
+        return True
+    def move(self,w,e):
+        if self.start:self.end=(e.x,e.y);w.queue_draw()
+        return True
+    def release(self,w,e):
+        if e.button==1 and self.start:self.copy(self.start,(e.x,e.y))
+        return True
+    def key(self,w,e):
+        if e.keyval==Gdk.KEY_Escape:self.close()
+        elif e.keyval in (Gdk.KEY_Return,Gdk.KEY_KP_Enter):self.copy((0,0),(self.W,self.H))
+        return True
+    def copy(self,a,b):
+        x,y,width,height=selection(a,b,self.W,self.H)
+        if not width or not height:return self.close()
+        try:
+            image=self.frame.new_subpixbuf(*(round(i*self.scale) for i in (x,y,width,height))).copy()
+        finally:self.close()
+        clip=Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        clip.set_image(image)
+        capture_preview(image)
+
+def snip():
+    if Snip.current is not None:return False
+    try:Snip()
+    except (GLib.Error,RuntimeError) as err:
+        msg=Gtk.MessageDialog(text=str(err),buttons=Gtk.ButtonsType.OK)
+        msg.run();msg.destroy()
+    return False
+
+# The shortcut forwards a request to the desktop process. Only that process
+# owns the clipboard, so the helper can exit without losing the selection.
+def snip_listener():
+    app=Gio.Application(application_id='de.evms.Desktop.Snip')
+    app.connect('activate',lambda *_:GLib.timeout_add(180,snip))
+    app.register(None)
+    return app
+
+def snip_shortcut():
+    base=['xfconf-query','-c','xfce4-keyboard-shortcuts']
+    props=sp.check_output(base+['-l'],text=True,timeout=3).splitlines()
+    command='/usr/bin/evms-center --snip'
+    for prop in props:
+        shortcut=prop.rsplit('/',1)[-1].lower().replace('<mod4>','<super>')
+        if shortcut in ('<shift><super>s','<super><shift>s'):
+            value=sp.check_output(base+['-p',prop],text=True,timeout=3).strip()
+            if value==command:return 'Die Tastenkombination ist bereits eingerichtet.'
+            return 'Diese Tastenkombination ist bereits belegt. Die bisherige Belegung bleibt erhalten.'
+    sp.check_call(base+['-p','/commands/custom/<Shift><Super>s','-n','-t','string','-s',command],timeout=3)
+    return 'Super + Umschalt + S wurde in Xfce eingetragen.'
+
+
 def page(center):
     center.page('Widgets')
     d=load()
@@ -1365,6 +1519,11 @@ def page(center):
         color='#'+''.join(f'{round(x*255):02x}' for x in (rgb.red,rgb.green,rgb.blue))
         commit(dialHeight=0 if auto.get_active() else int(dimensions.get_value()),dialInk=color,dialOpacity=int(opacity.get_value()),side=side.get_active_id(),sleep=int(delay.get_active_id() or '120'),**options)
     center.action('Anwenden',apply)
+    def shortcut():
+        try:message=snip_shortcut()
+        except (OSError,sp.SubprocessError):message='Tastenkombination konnte nicht eingerichtet werden.'
+        center.dialog(message)
+    center.action('Ausschnitt · Super + Umschalt + S einrichten',shortcut)
     center.action('Anordnung zurücksetzen',lambda:commit(order=ORDER,**{'pos_'+k:None for k in NAMES}))
 def signalpath():
     token=os.environ.get('EVMS_SPLASH_TOKEN','')
@@ -1383,22 +1542,24 @@ def curtain():
     try:logo=cairo.ImageSurface.create_from_png('/usr/share/plymouth/themes/evms/mark.png')
     except (OSError,cairo.Error):logo=None
     def draw(w,c):
-        if not w.main:
-            c.set_source_rgb(0,0,0);c.paint()
-            return True
-        c.set_source_rgb(1,1,1);c.paint()
+        c.set_source_rgb(0,0,0);c.paint()
+        if not w.main:return True
         W,H=w.get_allocated_width(),w.get_allocated_height()
         size=clamp(H//12,24,94)
-        c.set_source_rgb(0,0,0)
+        c.set_source_rgb(1,1,1)
         if logo is not None:
             c.save()
             scale=round(.9*size)/logo.get_width()
             c.translate(W/2-logo.get_width()*scale/2,H*.44-logo.get_height()*scale/2)
             c.scale(scale,scale);c.mask_surface(logo,0,0);c.restore()
-        angle=(time.monotonic()-start)*4
-        c.set_line_width(max(2,size*.035));c.set_line_cap(cairo.LINE_CAP_ROUND)
-        c.arc(W/2,H*.44+size*1.34,size*.14,angle,angle+4.6);c.stroke()
+        length=104*size/45
+        y=H*.44+size*1.342
+        c.set_line_width(4 if H>=778 else 3);c.set_line_cap(cairo.LINE_CAP_ROUND)
+        c.set_source_rgb(.26,.26,.26);c.move_to((W-length)/2,y);c.rel_line_to(length,0);c.stroke()
+        progress=1 if finish is not None else .94*(1-math.exp(-(time.monotonic()-start)/.65))
+        c.set_source_rgb(1,1,1);c.move_to((W-length)/2,y);c.rel_line_to(length*progress,0);c.stroke()
         return True
+    finish=None
     for a,b,W,H in rs:
         w=Gtk.Window(type=Gtk.WindowType.POPUP)
         w.set_accept_focus(False)
@@ -1412,7 +1573,6 @@ def curtain():
         w.show_all()
         w.get_window().input_shape_combine_region(cairo.Region(),0,0)
         windows.append(w)
-    finish=None
     def tick():
         nonlocal finish
         now=time.monotonic()

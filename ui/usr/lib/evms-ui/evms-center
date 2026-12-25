@@ -213,7 +213,7 @@ def power_symbol(c,x,y,focus):
     c.move_to(0,-11.5); c.line_to(0,-.8); c.stroke()
     c.restore()
 
-TOOLS=('Herunterfahren','Timer','Zurück','Wiedergabe / Pause','Weiter','Lokale Hinweise','ChatGPT im Browser')
+TOOLS=('Herunterfahren','Timer','Zurück','Wiedergabe / Pause','Weiter','Lokale Hinweise','ChatGPT im Browser','Bildschirmausschnitt')
 def media(command):
     from gi.repository import Gio
     def connect():
@@ -297,6 +297,66 @@ class Helper:
             surface.popup(event,items or [('Keine Hinweise für die nächsten 24 Stunden',lambda:None)])
         elif index==6:sp.Popen(['xdg-open','https://chatgpt.com/'])
 
+# Joined pen strokes for compact signatures. Other names use an italic face.
+PEN={
+ 'J':(24,[(1,12),(2,2,27,-4,23,5),(18,26),(12,53,-9,36,13,28),(22,25,23,21,24,20)]),
+ 'u':(21,[(0,20),(5,13),(0,26,0,33,6,30),(11,27,13,17,15,13),(10,32,12,35,21,20)]),
+ 'l':(14,[(0,20),(12,9,16,-4,10,1),(3,7,-4,48,14,20)]),
+ 'i':(12,[(0,20),(5,13),(-1,34,3,36,12,20),None,(7,6),(7.2,5.6)]),
+ 's':(17,[(0,20),(6,12),(4,19,15,23,9,29),(5,34,-1,29,2,27),(8,29,13,25,17,22)]),
+}
+def welcome(c,w,h,name,t,duration):
+    try:pic=greeting(group(time.localtime().tm_hour))
+    except (OSError,cairo.Error):pic=None
+    name=name.strip()
+    c.save()
+    c.set_line_width(3.1);c.set_line_cap(cairo.LINE_CAP_ROUND);c.set_line_join(cairo.LINE_JOIN_ROUND)
+    if pic is not None and name and all(ch in PEN for ch in name):
+        x=0
+        for ch in name:
+            advance,points=PEN[ch]
+            start=True
+            for point in points:
+                if point is None:start=True;continue
+                args=[n+(x if i%2==0 else 0) for i,n in enumerate(point)]
+                if start:c.move_to(*args)
+                elif len(args)==2:c.line_to(*args)
+                else:c.curve_to(*args)
+                start=False
+            x+=advance
+        width=x+3
+        method=c.stroke
+    else:
+        c.select_font_face('DejaVu Serif',cairo.FONT_SLANT_ITALIC,cairo.FONT_WEIGHT_NORMAL)
+        phrase=name if pic else 'Hallo, '+name
+        c.set_font_size(31)
+        width=c.text_extents(phrase).width+5
+        c.move_to(0,30);c.text_path(phrase)
+        method=c.fill
+    path=c.copy_path();c.new_path()
+    pw=pic.get_width()*52/pic.get_height() if pic else 0
+    gap=13 if pic else 0
+    width=min(width, w-38-pw-gap)
+    total=pw+gap+width
+    c.translate((w-total)/2,(h-52)/2)
+    c.rectangle(-4,0,(total+8)*surface.ease(t/min(1.9,duration*.66)),52);c.clip()
+    c.push_group()
+    if pic:
+        c.save();c.scale(52/pic.get_height(),52/pic.get_height())
+        c.set_source_surface(pic,0,0);c.paint();c.restore()
+    c.save();c.translate(pw+gap,9);c.append_path(path)
+    x1,_,x2,_=c.path_extents()
+    if x2-x1>width:
+        c.new_path()
+        k=width/(x2-x1)
+        c.translate(-x1*k,15*(1-k));c.scale(k,k);c.append_path(path)
+    method();c.restore()
+    mask=c.pop_group()
+    grad=cairo.LinearGradient(0,0,total,0)
+    for pos,r,g,b in [(0,1,.48,.64),(.23,1,.86,.54),(.43,.56,1,.78),(.65,.39,.78,1),(.85,.76,.62,1),(1,1,.58,.77)]:
+        grad.add_color_stop_rgba(pos,r,g,b,surface.ease((duration-t)/.32))
+    c.set_source(grad);c.mask(mask);c.restore()
+
 class Island:
     """The original EVMS eyes remain visible; hover reveals actions."""
     def __init__(self):
@@ -317,18 +377,17 @@ class Island:
         dt=1/60 if self.last is None else t-self.last
         self.last=t
         hello=data.get("greetingSeconds",5) if data.get("troll",True) else 0
-        self.ready=t>=hello+2 if hello else True
+        self.ready=t>=hello+.55 if hello else True
         on=self.ready and self.hover
         after=data.get('sleepAfter',120)
-        asleep=self.ready and bool(after) and min(max(0,t-(hello+2 if hello else 0)),max(0,idle))>=after and not on
+        asleep=self.ready and bool(after) and min(max(0,t-(hello+.55 if hello else 0)),max(0,idle))>=after and not on
         self.sleep.step(float(asleep),dt,13,.94)
         f=surface.clamp(self.open.step(float(on),dt,19,.78),0,1)
         small=data.get("notchWidth",104)
         if hello:
-            a=surface.ease((t-hello)/.42)
-            b=surface.ease((t-hello-1.73)/.42)
-            self.width=(366-124*a)*(1-b)+b*small+(366-small)*f
-            self.height=(66-22*a)*(1-b)+b*36+14*f
+            b=surface.ease((t-hello)/.42)
+            self.width=366*(1-b)+b*small+(366-small)*f
+            self.height=66*(1-b)+b*36+14*f
         else:
             self.width=small+(366-small)*f
             self.height=36+14*f
@@ -348,7 +407,7 @@ class Island:
             if abs(x-cx)<radius and abs(y-py)<=20:return i
         return None
     def buttons(self):
-        return [(92,31),(143,17),(178,17),(213,17),(250,17),(287,18)]
+        return [(85,26),(128,15),(159,15),(190,15),(221,15),(255,18),(291,16)]
     def point(self,x,y,W):
         self.hover=True
         self.pointer=(x-W/2,y)
@@ -372,20 +431,8 @@ class Island:
         c.arc(w-r,h-r,r,0,math.pi/2); c.arc(r,h-r,r,math.pi/2,math.pi)
         c.close_path(); c.fill_preserve(); c.clip()
         if hello and t<hello:
-            try:
-                pic=greeting(group(time.localtime().tm_hour)); scale=52/pic.get_height(); pw=pic.get_width()*scale
-                c.save(); c.rectangle(14,0,pw*min(1,t/1.6),h); c.clip()
-                c.translate(14,(h-52)/2); c.scale(scale,scale); c.set_source_surface(pic,0,0)
-                c.paint_with_alpha(surface.ease((hello-t)/.22)); c.restore()
-                label(c,data["name"],(w+pw)/2,h/2,23,w-pw-42,(1,1,1,surface.ease((t-.75)*2)*surface.ease((hello-t)/.22)))
-            except (OSError,cairo.Error):
-                label(c,data["name"],w/2,h/2,23,w-26,(1,1,1,1))
-        elif hello and t<hello+2:
-            alpha=surface.ease((t-hello)/.24)*surface.ease((hello+2-t)/.35)
-            label(c,"Lass uns starten!",w/2,h/2,17,w-26,(1,1,1,alpha))
-        # Restore the original 2.3.4 animated eyes, including blinking and sleeping.
-        # They remain visible independently of the login-greeting preference.
-        appear=surface.ease((t-hello-1.92)/.37) if hello else 1
+            welcome(c,w,h,data.get('name',''),t,hello)
+        appear=surface.ease((t-hello-.18)/.37) if hello else 1
         if appear>0:
             center=(w/2)*(1-f)+min(w/2-32,40)*f-10*z
             look=2.2*math.sin(1.74*t)+.85*math.sin(.93*t)
@@ -416,7 +463,7 @@ class Island:
             if focus:
                 c.set_source_rgba(1,.20,.25,.17);c.arc(px,py,18,0,math.tau);c.fill()
             power_symbol(c,px,py,focus)
-            icons=[self.helper.remaining() or '◷','◀','▶Ⅱ','▶','✦','GPT']
+            icons=[self.helper.remaining() or '◷','◀','▶Ⅱ','▶','✦','GPT','✂']
             for i,((x,radius),icon) in enumerate(zip(self.buttons(),icons),1):
                 if self.hot==i:
                     glass=surface.glass
@@ -468,7 +515,7 @@ def widgets():
     version=os.environ.get("EVMS_UI_RUNNING") or package_version()
     def refresh_ui():
         newer=package_version()
-        if version and newer and version!=newer:
+        if version and newer and version!=newer and surface.Snip.current is None:
             import fcntl
             try:
                 with (channel.P/"design.lock").open("a") as f:
@@ -482,6 +529,8 @@ def widgets():
     GLib.timeout_add_seconds(900,surface.software_schedule)
     data=current()
     island=Island()
+    try:snip_service=surface.snip_listener()
+    except GLib.Error:snip_service=None
     idle=0
     desk=surface.Desktop(paint)
     notch=surface.newwin(True,overlay=True)
@@ -500,7 +549,7 @@ def widgets():
         watched=[None,None]
         def raise_notch(*_):
             native=notch.get_window()
-            if native is not None and notch.get_visible():native.raise_()
+            if native is not None and notch.get_visible() and surface.Snip.current is None:native.raise_()
         def active_changed(*_):
             if watched[0] is not None and watched[1] is not None:
                 watched[0].disconnect(watched[1])
@@ -532,6 +581,10 @@ def widgets():
         if e.button!=1 or e.type!=Gdk.EventType.BUTTON_PRESS:return False
         index=island.hit(e.x-(w.get_allocated_width()-island.width)/2,e.y)
         if index is None:return True
+        if index==7:
+            island.leave()
+            GLib.timeout_add(380,surface.snip)
+            return True
         try:island.helper.action(index,w,e)
         except OSError as err:
             msg=Gtk.MessageDialog(text=str(err),buttons=Gtk.ButtonsType.OK)
@@ -1418,6 +1471,11 @@ if __name__=="__main__":
             initial=DEFAULT.copy()
             store(CONF,json.dumps(initial))
         channel.enable()
+    elif sys.argv[1:]==["--snip"] and active():
+        service=surface.snip_listener()
+        if service.get_is_remote():
+            service.activate()
+            service.get_dbus_connection().flush_sync(None)
     elif sys.argv[1:]==["--curtain"] and active():
         surface.curtain()
     elif sys.argv[1:]==["--setup23"] and active():
