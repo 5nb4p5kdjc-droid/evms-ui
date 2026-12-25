@@ -5,7 +5,7 @@ with tempfile.TemporaryDirectory() as h:
     p=Path(h)/'.config/evms-desktop';p.mkdir(parents=True)
     os.environ.update(HOME=h,EVMS_SESSION='1',XDG_CONFIG_HOME=str(p))
     api=runpy.run_path(str(Path(__file__).resolve().parents[1]/'ui/usr/lib/evms-ui/evms-center'),run_name='test');Gtk=api['Gtk'];surface=api['surface']
-    center=api['Center']();assert center.tabs.get_n_pages()==7;center.tabs.set_current_page(6)
+    center=api['Center']();assert center.tabs.get_n_pages()==8;center.tabs.set_current_page(6)
     assert center.tabs.get_tab_label_text(center.tabs.get_nth_page(center.office_index))=='Office'
     with patch.object(surface,'office_command',return_value=None),patch.object(surface.GLib,'get_user_data_dir',return_value=str(Path(h)/'menu')),patch.object(surface.GLib,'get_user_special_dir',return_value=str(Path(h)/'Desktop')):
         center.refresh_office();assert center.note_button.get_sensitive() and not any(b.get_sensitive() for b in center.office_buttons)
@@ -13,6 +13,14 @@ with tempfile.TemporaryDirectory() as h:
         for f in (Path(h)/'Desktop').glob('*.desktop'):subprocess.run(['desktop-file-validate',str(f)],check=True)
     with patch.object(surface,'office_command',return_value='onlyoffice-desktopeditors'):
         center.refresh_office();assert all(b.get_sensitive() for b in center.office_buttons)
+    assert center.tabs.get_tab_label_text(center.tabs.get_nth_page(center.software_index))=='Programme'
+    with patch.object(surface,'software_schedule') as schedule:
+        center.toggle_software();assert surface.SOFTWARE_PAUSE.exists()
+        center.toggle_software();assert not surface.SOFTWARE_PAUSE.exists();schedule.assert_called_once_with(True)
+    with patch.object(surface,'software_verified_package',return_value=(Path(h)/'checked.deb','9.0')),patch.object(center,'dialog',return_value=False),patch.object(center,'launch') as launch:
+        center.install_software('onlyoffice');launch.assert_not_called()
+    with patch.object(surface,'software_verified_package',return_value=(Path(h)/'checked.deb','9.0')),patch.object(center,'dialog',return_value=True),patch.object(center,'launch') as launch:
+        center.install_software('onlyoffice');launch.assert_called_once_with('gdebi-gtk',str(Path(h)/'checked.deb'))
     # Old data survives migration. Rich text survives reload, attachments and backups round-trip.
     file=p/'test-notes.json';file.write_text(json.dumps([{'id':'legacy','title':'Alte Notiz','body':'Hallo Welt'}]));notes=api['NoteStore'](file);assert notes.get('legacy')['body']=='Hallo Welt'
     book=notes.add_book('Arbeit');sec=notes.add_section(book['id'],'Projekte');n=notes.add(sec['id']);n['title']='Planung';n['body']='Projekt starten';notes.save()

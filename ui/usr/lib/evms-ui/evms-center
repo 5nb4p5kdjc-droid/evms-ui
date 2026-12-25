@@ -254,6 +254,8 @@ def widgets():
                 pass
         return True
     GLib.timeout_add_seconds(90,refresh_ui)
+    GLib.timeout_add_seconds(15,lambda: (surface.software_schedule(),False)[1])
+    GLib.timeout_add_seconds(900,surface.software_schedule)
     data=current()
     island=Island()
     idle=0
@@ -425,6 +427,7 @@ class Center(Gtk.Window):
         self.action("Neues EVMS-Paket auswählen",self.update_package)
         self.note("Bei einem Verbindungsfehler bleibt die letzte Version aktiv. Deine Notizen und Bilder bleiben lokal.")
         self.office_page()
+        self.software_page()
         self.show_all()
 
     def office_page(self):
@@ -448,6 +451,7 @@ class Center(Gtk.Window):
             self.box.add(button)
             if kind=="note":self.note_button=button
             else:self.office_buttons.append(button)
+        self.action("Automatische Programmverwaltung öffnen",lambda:self.tabs.set_current_page(self.software_index))
         self.action("ONLYOFFICE von der offiziellen Website herunterladen",lambda:self.launch("xdg-open","https://www.onlyoffice.com/download-desktop.aspx"))
         self.action("Heruntergeladenes ONLYOFFICE-DEB installieren …",self.install_office)
         self.note("Wähle für den Intel-Mac mit Debian 13 die Linux-Version im DEB-Format (amd64). Die Installation fragt nach Administratorrechten.")
@@ -456,6 +460,58 @@ class Center(Gtk.Window):
             self.note("Die Verknüpfungen verwenden eigene EVMS-Symbole. Vorhandene Dateien und Standardprogramme bleiben unverändert.")
         self.refresh_office()
         GLib.timeout_add_seconds(3,self.refresh_office)
+
+    def software_page(self):
+        self.page("Programme")
+        self.software_index=self.tabs.get_n_pages()-1
+        self.note("EVMS lädt die hinterlegten Herstellerpakete automatisch. Installation und Systemupdates bestätigst du selbst.")
+        self.software_rows={}
+        for key,spec in surface.SOFTWARE.items():
+            self.note(spec['name'])
+            status=Gtk.Label(xalign=0,wrap=True,max_width_chars=52)
+            self.box.add(status)
+            button=Gtk.Button(label="Geprüftes Paket installieren …")
+            def launch(_,k=key):
+                try:self.install_software(k)
+                except (OSError,ValueError,sp.SubprocessError) as err:self.dialog(str(err))
+            button.connect("clicked",launch)
+            self.box.add(button)
+            self.software_rows[key]=(status,button)
+        self.software_toggle=Gtk.Button()
+        self.software_toggle.connect("clicked",self.toggle_software)
+        self.box.add(self.software_toggle)
+        self.action("Programme jetzt prüfen",self.check_software)
+        self.note("Automatische Downloads nutzen nur die im signierten EVMS-Update hinterlegten, geprüften Quellen. Persönliche Dateien bleiben lokal.")
+        self.refresh_software()
+        GLib.timeout_add_seconds(3,self.refresh_software)
+
+    def toggle_software(self,*_):
+        if surface.SOFTWARE_PAUSE.exists():
+            surface.SOFTWARE_PAUSE.unlink()
+            surface.software_schedule(True)
+        else:store(surface.SOFTWARE_PAUSE,"1")
+        self.refresh_software()
+
+    def check_software(self):
+        if surface.SOFTWARE_PAUSE.exists():
+            self.dialog("Automatische Downloads sind pausiert. Aktiviere sie zuerst.")
+        else:surface.software_schedule(True)
+
+    def refresh_software(self):
+        paused=surface.SOFTWARE_PAUSE.exists()
+        self.software_toggle.set_label("Automatische Downloads aktivieren" if paused else "Automatische Downloads pausieren")
+        for key,(label,button) in self.software_rows.items():
+            state=surface.software_state(key)
+            receipt=surface.software_receipt(key)
+            label.set_text(("Pausiert · " if paused else "")+state.get("message","Erste automatische Prüfung steht aus.")+
+                (" · "+str(state["version"]) if "version" in state else ""))
+            button.set_sensitive(receipt is not None and state.get("state")=="ready")
+        return True
+
+    def install_software(self,key):
+        path,version=surface.software_verified_package(key)
+        if self.dialog(surface.SOFTWARE[key]['name']+" "+version+" installieren? Die System-Paketverwaltung fragt nach Administratorrechten.",True):
+            self.launch("gdebi-gtk",str(path))
 
     def refresh_office(self):
         ready=bool(surface.office_command())
@@ -1024,12 +1080,14 @@ if __name__=="__main__":
         sys.exit(0 if wallpaper(sys.argv[2]) else 1)
     elif sys.argv[1:] in (["--widgets"],["--widgets","--refresh"]):
         if active(): widgets()
+    elif sys.argv[1:] in (["--software-check"],["--software-check","--now"]):
+        if active():surface.software_check("--now" in sys.argv)
     elif sys.argv[1:]==["--office-notes"]:open_notes()
     elif len(sys.argv)==3 and sys.argv[1]=="--office-launch" and sys.argv[2] in {a[0] for a in surface.OFFICE_APPS}:
         if sys.argv[2]=="note":open_notes()
         elif surface.office_command():surface.office_launch(sys.argv[2])
         else:
-            center=Center();center.tabs.set_current_page(center.office_index);center.dialog("ONLYOFFICE ist noch nicht installiert. Lade das offizielle Linux-DEB herunter und installiere es über die Office-Seite.");Gtk.main()
+            center=Center();center.tabs.set_current_page(center.software_index);surface.software_schedule();Gtk.main()
     elif len(sys.argv)==1 or sys.argv[1:] in (["--widgets-page"],["--office-page"]):
         center=Center()
         if active() and sys.argv[1:]==["--widgets-page"]:center.tabs.set_current_page(1)

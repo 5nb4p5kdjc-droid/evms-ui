@@ -416,6 +416,161 @@ OFFICE_APPS=(
     ('slides','EVMS Present','Präsentation · PPTX','slide',(.83,.23,.08)),
     ('note','EVMS Note','Lokale Notizen',None,(.55,.16,.71)),
 )
+# Only definitions shipped in the signed EVMS UI can add software sources.
+# Downloads are unprivileged; neither system APT configuration nor packages are changed.
+SOFTWARE={
+    'onlyoffice': dict(name='ONLYOFFICE Desktop Editors',package='onlyoffice-desktopeditors',
+        url='https://download.onlyoffice.com/repo/debian',suite='squeeze',component='main',
+        key='https://download.onlyoffice.com/GPG-KEY-ONLYOFFICE',key_id='8320CA65CB2DE8E5',
+        architectures=('amd64',),limit=1024**3),
+}
+SOFTWARE_ROOT=P/'software-cache'
+SOFTWARE_PAUSE=P/'.software-pause'
+def software_dir(key):
+    if key not in SOFTWARE:raise ValueError('Unbekanntes EVMS-Programm.')
+    return SOFTWARE_ROOT/key
+def software_state(key):
+    try:
+        data=json.loads((software_dir(key)/'status.json').read_text())
+        if isinstance(data,dict):return data
+    except (OSError,ValueError):pass
+    return {}
+def software_status(key,state,message,**fields):
+    glass.write(software_dir(key)/'status.json',json.dumps(dict(state=state,message=message,time=int(time.time()),**fields),ensure_ascii=False))
+def software_receipt(key):
+    try:
+        data=json.loads((software_dir(key)/'receipt.json').read_text())
+        if (type(data)==dict and isinstance(data.get('version'),str) and
+            isinstance(data.get('sha256'),str) and __import__('re').fullmatch('[a-f0-9]{64}',data['sha256']) and
+            type(data.get('size'))==int and 0<data['size']<=SOFTWARE[key]['limit'] and
+            isinstance(data.get('architecture'),str) and (software_dir(key)/'package.deb').stat().st_size==data['size']):
+            return data
+    except (OSError,ValueError):pass
+    return None
+def software_hash(path):
+    import hashlib
+    with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+def software_installed(package):
+    result=sp.run(['/usr/bin/dpkg-query','-W','-f=${db:Status-Status}|${Version}',package],capture_output=True,text=True,timeout=10)
+    return result.stdout.split('|',1)[1].strip() if result.returncode==0 and result.stdout.startswith('installed|') else ''
+def software_newer(version,installed):
+    return not installed or sp.run(['/usr/bin/dpkg','--compare-versions',version,'gt',installed],timeout=10).returncode==0
+def software_package_info(path):
+    return dict((field.lower(),sp.check_output(['/usr/bin/dpkg-deb','-f',str(path),field],text=True,timeout=15).strip()) for field in ('Package','Version','Architecture'))
+def software_verified_package(key):
+    receipt=software_receipt(key)
+    path=software_dir(key)/'package.deb'
+    if not receipt or software_hash(path)!=receipt['sha256']:
+        raise ValueError('Kein unverändertes, geprüftes Installationspaket. Bitte erneut laden.')
+    fields=software_package_info(path)
+    if fields!=dict(package=SOFTWARE[key]['package'],version=receipt['version'],architecture=receipt['architecture']):
+        raise ValueError('Die Paketdaten stimmen nicht überein.')
+    arch=sp.check_output(['/usr/bin/dpkg','--print-architecture'],text=True,timeout=10).strip()
+    if fields['architecture'] not in (arch,'all') or not software_newer(fields['version'],software_installed(fields['package'])):
+        raise ValueError('Das Paket passt nicht zum Rechner oder ist bereits installiert.')
+    return path,fields['version']
+def software_key(spec,root):
+    import urllib.request
+    url=spec['key']
+    if not url.startswith('https://'):raise ValueError('Keine sichere Schlüsselquelle.')
+    with urllib.request.build_opener(channel.NoRedirect()).open(url,timeout=25) as response:
+        if response.geturl()!=url or response.status!=200:raise ValueError('Schlüsselquelle nicht erreichbar.')
+        data=response.read(65537)
+    if len(data)>65536:raise ValueError('Schlüsseldatei zu groß.')
+    home=root/'gnupg';home.mkdir(mode=0o700)
+    key=root/('vendor.asc' if data.startswith(b'-----BEGIN PGP PUBLIC KEY BLOCK-----') else 'vendor.gpg')
+    key.write_bytes(data)
+    info=sp.check_output(['/usr/bin/gpg','--batch','--no-options','--homedir',str(home),'--with-colons','--show-keys',str(key)],stderr=sp.DEVNULL,text=True,timeout=25)
+    ids=[line.split(':')[4] for line in info.splitlines() if line.startswith('pub:')]
+    if ids!=[spec['key_id']]:raise ValueError('Der Herstellerschlüssel hat sich geändert. EVMS-Update erforderlich.')
+    return key
+def software_apt_config(root,spec,key,arch):
+    # APT_CONFIG is read first; disable host configuration, hooks, sources and trust roots.
+    for directory in ('lists/partial','cache/archives/partial','download','empty'):
+        (root/directory).mkdir(parents=True,exist_ok=True)
+    (root/'status').touch()
+    (root/'source.sources').write_text(f"Types: deb\nURIs: {spec['url']}\nSuites: {spec['suite']}\nComponents: {spec['component']}\nArchitectures: {arch}\nSigned-By: {key}\n")
+    options={
+        'Dir::Etc':str(root),'Dir::Etc::parts':str(root/'empty'),'Dir::Etc::main':'-','Dir::Etc::netrc':'-','Dir::Etc::netrcparts':str(root/'empty'),'Dir::Etc::sourcelist':str(root/'source.sources'),
+        'Dir::Etc::sourceparts':str(root/'empty'),'Dir::Etc::trusted':'-','Dir::Etc::trustedparts':str(root/'empty'),
+        'Dir::Etc::preferences':'-','Dir::Etc::preferencesparts':'-',
+        'Dir::State':str(root),'Dir::State::lists':str(root/'lists'),'Dir::State::status':str(root/'status'),
+        'Dir::Cache':str(root/'cache'),'Dir::Cache::pkgcache':'','Dir::Cache::srcpkgcache':'',
+        'Dir::Log':str(root),'APT::Architecture':arch,'APT::Get::AllowUnauthenticated':'false',
+        'Acquire::AllowInsecureRepositories':'false','Acquire::AllowDowngradeToInsecureRepositories':'false',
+        'Acquire::Check-Valid-Until':'true','Acquire::Languages':'none','Acquire::Retries':'1',
+        'Acquire::https::Timeout':'30','Acquire::https::AllowRedirect':'false',
+        'APT::Update::Error-Mode':'any','APT::Get::List-Cleanup':'false',
+    }
+    config=root/'apt.conf'
+    config.write_text(''.join(f'{k} {json.dumps(v)};\n' for k,v in options.items()))
+    return dict(os.environ,APT_CONFIG=str(config),LC_ALL='C')
+def software_candidate(env,package,arch):
+    import re
+    policy=sp.check_output(['/usr/bin/apt-cache','policy',package],text=True,env=env,timeout=45)
+    match=re.search(r'^\s*Candidate:\s*(\S+)',policy,re.M)
+    if not match or match[1]=='(none)':raise ValueError('Kein passendes Herstellerpaket verfügbar.')
+    version=match[1]
+    result=sp.check_output(['/usr/bin/apt-cache','show',package+'='+version],text=True,env=env,timeout=45)
+    for paragraph in result.split('\n\n'):
+        fields=dict(line.split(': ',1) for line in paragraph.splitlines() if ': ' in line and not line.startswith(' '))
+        if (fields.get('Package')==package and fields.get('Version')==version and fields.get('Architecture') in (arch,'all') and
+            re.fullmatch('[a-f0-9]{64}',fields.get('SHA256','')) and re.fullmatch('[0-9]+',fields.get('Size',''))):
+            return dict(version=version,architecture=fields['Architecture'],sha256=fields['SHA256'],size=int(fields['Size']))
+    raise ValueError('Keine verifizierbaren Paketmetadaten.')
+def software_download(key,force=False):
+    import tempfile,fcntl
+    if os.getuid()==0 or SOFTWARE_PAUSE.exists():return
+    spec=SOFTWARE[key];folder=software_dir(key)
+    folder.mkdir(parents=True,mode=0o700,exist_ok=True)
+    with (folder/'lock').open('a') as lock:
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:return
+        state=software_state(key)
+        if not force and isinstance(state.get('time'),(int,float)) and time.time()-state['time']<(3600 if state.get('state') in ('error','checking','downloading') else 86400):return
+        software_status(key,'checking','Geprüfte Herstellerquelle wird abgefragt …')
+        try:
+            if not all(Path('/usr/bin',n).is_file() for n in ('apt-get','apt-cache','gpg','dpkg-deb')):
+                raise ValueError('APT oder GnuPG fehlt. Bitte über die System-Paketverwaltung installieren.')
+            arch=sp.check_output(['/usr/bin/dpkg','--print-architecture'],text=True,timeout=10).strip()
+            if arch not in spec['architectures']:raise ValueError('Für diese Rechnerarchitektur ist kein Paket hinterlegt.')
+            with tempfile.TemporaryDirectory(prefix='apt-',dir=folder) as temp:
+                root=Path(temp)
+                env=software_apt_config(root,spec,software_key(spec,root),arch)
+                sp.run(['/usr/bin/apt-get','update'],env=env,check=True,timeout=240,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+                receipt=software_candidate(env,spec['package'],arch)
+                if not software_newer(receipt['version'],software_installed(spec['package'])):
+                    for name in ('receipt.json','package.deb'):(folder/name).unlink(missing_ok=True)
+                    software_status(key,'current','Installierte Version ist aktuell.');return
+                old=software_receipt(key)
+                if old==receipt and software_hash(folder/'package.deb')==receipt['sha256']:
+                    software_status(key,'ready','Geprüftes Paket ist bereit.',version=receipt['version']);return
+                if not 0<receipt['size']<=spec['limit'] or shutil.disk_usage(folder).free<receipt['size']+256*1024**2:
+                    raise ValueError('Zu wenig Speicherplatz oder Paketgröße außerhalb des Limits.')
+                if SOFTWARE_PAUSE.exists():
+                    software_status(key,'idle','Automatischer Abruf pausiert.');return
+                software_status(key,'downloading',f"Herstellerpaket wird geladen ({receipt['size']/1024**2:.0f} MiB) …")
+                sp.run(['/usr/bin/apt-get','download',spec['package']+'='+receipt['version']],env=env,cwd=root/'download',check=True,timeout=7200,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+                packages=list((root/'download').glob('*.deb'))
+                if len(packages)!=1:raise ValueError('Unerwartete Download-Dateien.')
+                path=packages[0]
+                if (path.stat().st_size!=receipt['size'] or software_hash(path)!=receipt['sha256'] or
+                    software_package_info(path)!=dict(package=spec['package'],version=receipt['version'],architecture=receipt['architecture'])):
+                    raise ValueError('Paketprüfung fehlgeschlagen.')
+                os.replace(path,folder/'package.deb')
+                glass.write(folder/'receipt.json',json.dumps(receipt))
+                software_status(key,'ready','Geprüftes Paket ist bereit.',version=receipt['version'])
+        except (OSError,ValueError,sp.SubprocessError, __import__('http.client',fromlist=['HTTPException']).HTTPException) as err:
+            software_status(key,'error','Abruf nicht möglich. '+(str(err) if isinstance(err,ValueError) else 'Herstellerquelle oder Verbindung prüfen.'))
+def software_check(force=False):
+    if not SOFTWARE_PAUSE.exists():
+        for key in SOFTWARE:software_download(key,force)
+def software_schedule(force=False):
+    if not SOFTWARE_PAUSE.exists():
+        try:sp.Popen(['/usr/bin/evms-center','--software-check']+(['--now'] if force else []),stdout=sp.DEVNULL,stderr=sp.DEVNULL,start_new_session=True)
+        except OSError:pass
+    return True
+
 def office_command():
     return next((name for name in ('onlyoffice-desktopeditors','desktopeditors') if shutil.which(name)),None)
 def office_args(kind):
