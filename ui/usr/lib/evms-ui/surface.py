@@ -1175,8 +1175,12 @@ def waterline(c,W,H,gap,width,cursor,level,tail,tone,pitch):
     c.restore()
 @functools.lru_cache(maxsize=64)
 def cached_icon(pix):
-    ok,png=pix.save_to_bufferv("png",[],[])
-    return cairo.ImageSurface.create_from_png(io.BytesIO(png))
+    # Convert once directly, instead of compressing and decoding PNG data.
+    image=cairo.ImageSurface(cairo.FORMAT_ARGB32,pix.get_width(),pix.get_height())
+    ctx=cairo.Context(image)
+    Gdk.cairo_set_source_pixbuf(ctx,pix,0,0)
+    ctx.paint()
+    return image
 def dockpaint(c,W,H,icons,titles,gap,tone,mouse,level,hovered,held,bounce,tail=None,zoom=True,wave=True,lift=3):
     fresh(c)
     geo,width=geometry(len(icons),W,H,gap,mouse,level if zoom else 0,lift)
@@ -1469,7 +1473,13 @@ def software_check(force=False):
             software_download(key,force)
 def software_schedule(force=False):
     if not SOFTWARE_PAUSE.exists():
-        try:sp.Popen(['/usr/bin/evms-center','--software-check']+(['--now'] if force else []),stdout=sp.DEVNULL,stderr=sp.DEVNULL,start_new_session=True)
+        cmd=['/usr/bin/evms-center','--software-check']+(['--now'] if force else [])
+        if not force:
+            # CPU and disk priority apply to checks, downloads and their child
+            # processes only; application processes keep their normal priority.
+            if Path('/usr/bin/nice').is_file():cmd=['/usr/bin/nice','-n','10',*cmd]
+            if Path('/usr/bin/ionice').is_file():cmd=['/usr/bin/ionice','-c','2','-n','7',*cmd]
+        try:sp.Popen(cmd,stdout=sp.DEVNULL,stderr=sp.DEVNULL,start_new_session=True)
         except OSError:pass
     return True
 
@@ -1807,6 +1817,13 @@ def dockdesign():
     except channel.NETFAIL:return {}
 BROWSERS={'firefox':'Firefox','chrome':'Google Chrome','chromium':'Chromium'}
 
+def launch_once(pending,key,launch,delay=12):
+    now=time.monotonic()
+    if now<pending.get(key,0):return False
+    launch()
+    pending[key]=now+delay
+    return True
+
 def app_key(name):
     if not isinstance(name,str):return ''
     raw=name.strip().casefold().removesuffix('.desktop')
@@ -2086,8 +2103,26 @@ class WindowKeys:
         w.connect('motion-notify-event',self.motion)
         w.connect('leave-notify-event',self.leave)
         if owner is not None:return
+        self.browser_dirty=True
+        self.browser_due=0
+        self.browser_hooks={}
         self.screen.connect('active-window-changed',self.hide)
+        for signal in ('active-window-changed','active-workspace-changed','window-stacking-changed'):
+            self.screen.connect(signal,self.invalidate)
+        self.screen.connect('window-opened',self.watch_window)
+        self.screen.connect('window-closed',self.unwatch_window)
+        for task in self.screen.get_windows():self.watch_window(self.screen,task)
         GLib.timeout_add(100,self.poll)
+    def invalidate(self,*_):
+        self.browser_dirty=True
+    def watch_window(self,screen,task):
+        if task not in self.browser_hooks:
+            self.browser_hooks[task]=[task.connect(signal,self.invalidate) for signal in
+                ('geometry-changed','state-changed','workspace-changed','actions-changed','class-changed')]
+        self.invalidate()
+    def unwatch_window(self,screen,task):
+        for handle in self.browser_hooks.pop(task,[]):task.disconnect(handle)
+        self.invalidate()
     def hide(self,*args):
         if self.target:self.win.hide()
         self.pending=self.target=self.pressed=self.hover=None
@@ -2120,7 +2155,13 @@ class WindowKeys:
         if task and task.get_xid() in self.bars:return None,None
         return task,key_target(task,self.api,self.win.get_scale_factor())
     def poll(self):
-        self.sync_browsers()
+        now=time.monotonic()
+        blocked=bool(Snip.current or (self.desk.dock and self.desk.dock.picker))
+        if self.browser_dirty or now>=self.browser_due or blocked!=getattr(self,'browser_blocked',None):
+            self.browser_dirty=False
+            self.browser_due=now+1
+            self.browser_blocked=blocked
+            self.sync_browsers()
         task,target=self.current()
         if not target or (self.target and self.target!=target):
             self.hide()
@@ -2286,8 +2327,14 @@ def launcher(dock):
     box.pack_start(scroll,True,True,0)
     def start(app):
         w.destroy()
-        try:app.launch([],None)
-        except GLib.Error as err:dock.pin_error(err)
+        try:
+            kind=next((kind for kind in ('writer','sheets','slides')
+                       if app.get_id()=='evms-office-'+kind+'.desktop' and
+                       app.get_commandline()=='/usr/bin/evms-center --office-launch '+kind),None)
+            if kind and office_command():
+                launch_once(dock.opening_until,'office-'+kind,lambda:office_launch(kind))
+            else:app.launch([],None)
+        except (OSError,ValueError,GLib.Error) as err:dock.pin_error(err)
     apps=sorted((app for app in Gio.AppInfo.get_all() if app.should_show()),key=lambda app:app.get_display_name().casefold())
     for app in apps:
         name=app.get_display_name()
@@ -2652,7 +2699,11 @@ class Dock:
             self.shape=self.visual=None
             return
         a,b,W,H=r
-        design=dockdesign()
+        stamp=file_stamp(channel.LAST)
+        if not hasattr(self,'design_cache') or stamp!=self.design_stamp:
+            self.design_cache=dockdesign()
+            self.design_stamp=stamp
+        design=self.design_cache
         self.gap=design.get('gap',16)
         self.zoom=design.get('zoom',True)
         self.wave=d.get('wave',True) is True
@@ -2720,7 +2771,7 @@ class Dock:
     def animate(self):
         if not self.anim:
             self.anim=True
-            GLib.timeout_add(16,self.frame)
+            GLib.timeout_add(25,self.frame)
     def frame(self):
         if not self.win.get_visible():
             self.anim=False
@@ -2840,19 +2891,21 @@ class Dock:
                     windows=[x for x in live if task_key(x)=='office-'+OFFICE_KEYS[pin]]
                     if not windows:
                         kind=OFFICE_KEYS[pin]
-                        if kind=='note' or office_command():office_launch(kind)
+                        if kind=='note' or office_command():
+                            launch_once(self.opening_until,'office-'+kind,lambda:office_launch(kind))
                         else:office_menu()
                         return True
-                elif browser in BROWSERS:windows=[x for x in live if task_key(x)==browser]
+                    self.opening_until.pop('office-'+OFFICE_KEYS[pin],None)
+                elif browser in BROWSERS:
+                    windows=[x for x in live if task_key(x)==browser]
+                    if windows:self.opening_until.pop(browser,None)
                 else:windows=[x for x in windows if x in live]
                 if len(windows)>1:
                     GLib.idle_add(self.choose_windows,windows)
                 elif windows:self.activate(windows[0])
                 elif i>=len(self.ids):return True
                 elif browser in BROWSERS and item:
-                    if time.monotonic()>=self.opening_until.get(browser,0):
-                        item.launch([],None)
-                        self.opening_until[browser]=time.monotonic()+5
+                    launch_once(self.opening_until,browser,lambda:item.launch([],None))
                 elif self.ids[i]=='start':launcher(self)
                 elif item:item.launch([],None)
                 else:raise ValueError('Diese Anwendung fehlt auf dem Rechner.')
@@ -3206,5 +3259,6 @@ def curtain():
         return True
     GLib.timeout_add(32,tick)
     Gtk.main()
+
 
 
