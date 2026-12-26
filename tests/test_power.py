@@ -16,7 +16,10 @@ checks=[
     ('xfce4-power-manager','/xfce4-power-manager/inactivity-on-ac','uint',60),
     ('xfce4-power-manager','/xfce4-power-manager/lock-screen-suspend-hibernate','bool',True),
     ('xfce4-power-manager','/xfce4-power-manager/blank-on-ac','int',60),
-    ('xfce4-power-manager','/xfce4-power-manager/dpms-on-ac-off','uint',60)]
+    ('xfce4-power-manager','/xfce4-power-manager/dpms-on-ac-off','uint',60),
+    ('xfce4-power-manager','/xfce4-power-manager/power-button-action','uint',0),
+    ('xfce4-power-manager','/xfce4-power-manager/logind-handle-power-key','bool',False),
+    ('xfce4-power-manager','/xfce4-power-manager/dpms-enabled','bool',True)]
 for channel,key,kind,value in checks:
     surface.power_setting(channel,key,kind,value)
     read=subprocess.check_output(['/usr/bin/xfconf-query','-c',channel,'-p',key],text=True).strip()

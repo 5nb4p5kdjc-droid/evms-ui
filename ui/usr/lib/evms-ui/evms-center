@@ -942,14 +942,20 @@ class Center(Gtk.Window):
     def power_settings(self):
         dlg=Gtk.Dialog(title="EVMS · Energieversorgung",transient_for=self,modal=True)
         dlg.add_button("Schließen",Gtk.ResponseType.CLOSE)
-        dlg.set_default_size(520,260)
+        dlg.set_default_size(570,340)
         box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=12,border_width=16)
         dlg.get_content_area().add(box)
         status=Gtk.Label(xalign=0,wrap=True,max_width_chars=58,label=surface.power_status())
         box.add(status)
         usb=Gtk.Label(xalign=0,wrap=True,max_width_chars=58,label=surface.power_usb_status())
         box.add(usb)
-        box.add(Gtk.Label(xalign=0,wrap=True,label="Sperren statt abmelden: offene Programme bleiben erhalten. Maus oder Tastatur zum Wecken testen; sonst den Einschaltknopf kurz drücken."))
+        box.add(Gtk.Label(xalign=0,wrap=True,label="Sperren statt abmelden. Zum Ausschalten die Notch verwenden. Den Einschaltknopf nicht zum Wecken verwenden, falls er den Rechner abschaltet."))
+        mode=Gtk.ComboBoxText()
+        mode.append('display','Sperren + Bildschirme aus (Rechner bleibt an)')
+        mode.append('lock','Nur sperren (keine Monitorabschaltung)')
+        mode.append('standby','Sperren + echter Standby (wenn Wecken funktioniert)')
+        mode.set_active_id(surface.power_mode())
+        box.add(mode)
         apply=Gtk.Button(label="60-Minuten-Profil übernehmen");box.add(apply)
         install=Gtk.Button(label="Fehlende Debian-Komponenten installieren");box.add(install)
         native=Gtk.Button(label="Xfce-Energieeinstellungen öffnen");box.add(native)
@@ -960,13 +966,15 @@ class Center(Gtk.Window):
             install.set_sensitive(bool(surface.power_missing()))
         def run_apply(*_):
             import threading
-            apply.set_sensitive(False);install.set_sensitive(False)
+            chosen=mode.get_active_id() or 'display'
+            if chosen=='standby' and not self.dialog("Echten Standby wieder aktivieren? Nur wählen, wenn das Aufwecken am Mac mini funktioniert. Sonst Bildschirmmodus beibehalten.",True):return
+            apply.set_sensitive(False);install.set_sensitive(False);mode.set_sensitive(False)
             status.set_text("Energieprofil wird geprüft …")
             def result(message):
                 if dlg.get_visible():
-                    refresh();status.set_text(message);apply.set_sensitive(True)
+                    refresh();status.set_text(message);apply.set_sensitive(True);mode.set_sensitive(True)
                 return False
-            def worker():GLib.idle_add(result,surface.power_setup(True))
+            def worker():GLib.idle_add(result,surface.power_setup(True,chosen))
             threading.Thread(target=worker,daemon=True).start()
         def install_missing(*_):
             missing=surface.power_missing()
