@@ -380,3 +380,47 @@ with tempfile.TemporaryDirectory() as h:
         surface.Dock.release(dock,None,event)
     chrome.launch.assert_called_once()
     print('PASS: Chrome reuse, launch debounce and distinct Chrome/Firefox/Chromium groups')
+    # Classic Office geometry, folded pages and document type changes within
+    # a shared ONLYOFFICE window. Retain the paper when minimized.
+    office_ids=list(surface.OFFICE_KEYS)
+    pinmap={key:surface.office_pin(kind) for key,kind in surface.OFFICE_KEYS.items()}
+    for key,kind in surface.OFFICE_KEYS.items():
+        closed=surface.office_pin(kind)[1]
+        opened=surface.office_pin(kind,True)[1]
+        assert closed.get_pixels()!=opened.get_pixels()
+        assert opened is surface.office_pin(kind,True)[1]
+        pixels=closed.get_pixels()
+        assert pixels[closed.get_rowstride()*6+6*4+3]==0
+        assert pixels[closed.get_rowstride()*6+88*4+3]>200
+    editor=Mock()
+    editor.is_skip_tasklist.return_value=False
+    editor.is_minimized.return_value=True
+    editor.get_pid.return_value=789
+    editor.get_class_group_name.return_value='DesktopEditors'
+    editor.get_class_instance_name.return_value='ONLYOFFICE'
+    for title,key in [('Plan.docx - ONLYOFFICE Desktop Editors','5'),('Tabelle1','6'),('Q4.xlsx','6'),('Präsentation1','7'),('Vortrag.pptx','7')]:
+        editor.get_name.return_value=title
+        items,targets=surface.dock_groups(office_ids,pinmap,[editor],6)
+        assert len(items)==4 and targets[key]==[editor]
+        for i,k in enumerate(office_ids):
+            assert items[i][1] is surface.office_pin(surface.OFFICE_KEYS[k],k==key)[1]
+    dock.items=items;dock.ids=office_ids;dock.targets=targets
+    dock.press_at=(2,0);dock.hit.return_value=2;dock.activate.reset_mock()
+    dock.screen.get_windows.return_value=[editor]
+    with patch.object(surface,'office_launch') as launch:
+        surface.Dock.release(dock,None,event)
+        dock.activate.assert_called_once_with(editor,select=True)
+        launch.assert_not_called()
+    editor.get_class_group_name.return_value='Google-chrome'
+    assert surface.task_key(editor)=='chrome'
+    editor.get_class_group_name.return_value='EVMS-Note'
+    editor.get_class_instance_name.return_value='evms-note'
+    editor.get_name.return_value='EVMS Note'
+    assert surface.dock_groups(office_ids,pinmap,[editor],6)[0][-1][1] is surface.office_pin('note',True)[1]
+    assert surface.dock_groups(office_ids,pinmap,[],6)[0]==list(pinmap.values())
+    with patch.object(surface.GLib,'get_user_data_dir',return_value=str(Path(h)/'menu')):
+        link=Path(h)/'menu/applications/evms-office-note.desktop'
+        link.write_text(link.read_text().replace('-classic.png','.png'))
+        surface.office_shortcuts()
+        assert 'note-classic.png' in link.read_text()
+    print('PASS: closed and active Office artwork, shared window, restore and asset migration')

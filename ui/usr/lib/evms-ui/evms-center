@@ -1299,6 +1299,8 @@ class NoteStore:
 class NoteWindow(Gtk.Window):
     def __init__(self,notes):
         super().__init__(title='EVMS Note');self.notes=notes;self.selected=None;self.loading=False;self.pending=0;self.dirty=False;self.undo=[];self.redo=[];self.in_action=False;self.action_recorded=False
+        self.set_wmclass('evms-note','EVMS-Note')
+        self.set_icon(surface.office_pin('note',True)[1])
         self.set_default_size(1000,650);self.set_position(Gtk.WindowPosition.CENTER)
         header=Gtk.HeaderBar(title='EVMS Note',subtitle='Deine Notizbücher · offline',show_close_button=True);self.set_titlebar(header)
         def button(box,label,fn):

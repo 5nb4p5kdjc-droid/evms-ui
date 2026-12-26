@@ -495,6 +495,7 @@ def app_pin(app,pins):
     for key in ORDER:
         if key in pins and pins[key][2] and command and pins[key][2].get_commandline()==command:return key
     aid=app.get_id()
+    if command=='/usr/bin/evms-center --office-notes':return 'app:evms-office-note.desktop'
     for key,kind in OFFICE_PINS.items():
         if aid=='evms-office-'+kind+'.desktop' or command=='/usr/bin/evms-center --office-launch '+kind:return key
     browser=pin_key('',app.get_name(),app)
@@ -537,10 +538,14 @@ def app_item(key):
     except (OSError,ValueError,TypeError,GLib.Error):pass
     return 'Nicht verfügbar · erneut anheften',icon('dialog-warning'),None
 
-def office_pin(kind):
+def office_pin(kind,opened=False):
+    return cached_office_pin(kind,bool(opened))
+
+@functools.lru_cache(maxsize=8)
+def cached_office_pin(kind,opened):
     name=next(row[1] for row in OFFICE_APPS if row[0]==kind)
     loader=GdkPixbuf.PixbufLoader.new_with_type('png')
-    loader.write(office_icon(kind));loader.close()
+    loader.write(office_icon(kind,opened=opened));loader.close()
     return name,loader.get_pixbuf(),None
 
 OLD_OFFICE_NAMES={'writer':'EVMS Write','sheets':'EVMS XSheet','slides':'EVMS Present'}
@@ -683,11 +688,14 @@ def migrate_panel_office():
         if b'go.microsoft.com/fwlink' not in default.read_bytes():continue
         name=next(row[1] for row in OFFICE_APPS if row[0]==kind)
         f=GLib.KeyFile.new()
-        for field,value in [('Type','Application'),('Name',name),('Icon',str(P/'office-icons'/(kind+'.png'))),('Exec','/usr/bin/evms-center --office-launch '+kind)]:
+        for field,value in [('Type','Application'),('Name',name),('Icon',str(P/'office-icons'/(kind+'-classic.png'))),('Exec','/usr/bin/evms-center --office-launch '+kind)]:
             f.set_string('Desktop Entry',field,value)
         new=f.to_data()[0].encode()
         old=new.replace(('Name='+name).encode(),('Name='+OLD_OFFICE_NAMES[kind]).encode())
-        if not replace_factory_link(target,old,new):replace_factory_link(target,default.read_bytes(),new)
+        previous=new.replace(b'-classic.png',b'.png')
+        older=old.replace(b'-classic.png',b'.png')
+        for original in (previous,older,default.read_bytes()):
+            if replace_factory_link(target,original,new):break
 
 def ease(t):
     t=clamp(t,0.,1.)
@@ -1279,59 +1287,91 @@ def office_launch(kind):
     sp.Popen(office_args(kind))
 def office_menu():
     sp.Popen(['/usr/bin/evms-center','--office-page'])
-def office_icon(kind,size=96):
-    # Original EVMS retro enamel tiles: all four rounded corners, two-zone layout.
-    _,_,_,_,rgb=next(x for x in OFFICE_APPS if x[0]==kind)
-    surf=cairo.ImageSurface(cairo.FORMAT_ARGB32,size,size);c=cairo.Context(surf);c.scale(size/96,size/96)
-    def shade(k,add=0):return tuple(max(0,min(1,x*k+add)) for x in rgb)
-    def box(x,y,w,h,r):glass.outline(c,x,y,w,h,r)
-    for i,alpha in ((4,.04),(2,.08),(0,.14)):
-        box(7-i,10-i,82+2*i,80+2*i,16+i);c.set_source_rgba(0,.01,.05,alpha);c.fill()
-    box(6,5,84,86,17);c.set_source_rgb(*shade(.62));c.fill()
-    box(6,4,84,84,17)
-    rim=cairo.LinearGradient(8,3,83,90);rim.add_color_stop_rgb(0,*shade(1.2,.18));rim.add_color_stop_rgb(.45,*shade(1,.02));rim.add_color_stop_rgb(1,*shade(.63))
-    c.set_source(rim);c.fill()
-    box(10,8,76,76,13)
-    paper=cairo.LinearGradient(0,8,0,84);paper.add_color_stop_rgb(0,1,1,1);paper.add_color_stop_rgb(.53,*shade(.17,.82));paper.add_color_stop_rgb(1,*shade(.28,.65));c.set_source(paper);c.fill_preserve();c.clip()
-    # The right-hand strip is separate, not an overlapping reproduction of the commercial logo.
-    c.rectangle(61,8,25,76)
-    strip=cairo.LinearGradient(0,8,0,84);strip.add_color_stop_rgb(0,*shade(.65,.39));strip.add_color_stop_rgb(.48,*shade(1,.06));strip.add_color_stop_rgb(1,*shade(.66));c.set_source(strip);c.fill()
-    c.rectangle(60,8,1.4,76);c.set_source_rgba(1,1,1,.75);c.fill()
-    c.reset_clip();box(10,8,76,76,13);c.set_source_rgba(1,1,1,.85);c.set_line_width(.9);c.stroke()
-    # Distinct hand-built glyphs, generous rounded endpoints and a small typographic shadow.
-    def monogram():
+@functools.lru_cache(maxsize=24)
+def office_icon(kind,size=96,opened=False):
+    """Render the launcher and its document variant from the same pen paths."""
+    import io
+    rgb={'writer':(.04,.32,.72),'sheets':(.07,.49,.19),'slides':(.97,.32,.035),'note':(.55,.12,.62)}[kind]
+    surf=cairo.ImageSurface(cairo.FORMAT_ARGB32,size,size)
+    c=cairo.Context(surf)
+    c.scale(size/96,size/96)
+    def tint(value):
+        return tuple(v*(1-value)+value if value>=0 else v*(1+value) for v in rgb)
+    def gradient(y,end,stops):
+        fill=cairo.LinearGradient(0,y,0,end)
+        for level,color in stops:fill.add_color_stop_rgb(level,*color)
+        c.set_source(fill)
+    def rect(x,y,w,h,color):
+        c.rectangle(x,y,w,h);c.set_source_rgb(*color);c.fill()
+    def sheet():
+        c.move_to(18,4);c.line_to(71,4);c.line_to(92,25);c.line_to(92,92);c.line_to(18,92);c.close_path()
+    if opened:
+        c.save();c.translate(0,2);sheet();c.set_source_rgba(0,.04,.12,.28);c.fill();c.restore()
+        sheet()
+        gradient(4,92,[(0,(1,1,1)),(.58,(.955,.97,1)),(1,(.83,.87,.94))])
+        c.fill_preserve();c.set_source_rgb(.55,.61,.7);c.set_line_width(1.7);c.stroke()
+        c.move_to(70,5);c.line_to(70,27);c.line_to(91,27);c.close_path()
+        c.set_source_rgba(.15,.23,.37,.22);c.fill()
+        c.move_to(71,5);c.line_to(71,25);c.line_to(91,25);c.close_path()
+        gradient(5,25,[(0,(.72,.79,.87)),(1,(1,1,1))]);c.fill_preserve()
+        c.set_source_rgb(.61,.67,.76);c.set_line_width(1);c.stroke()
         if kind=='writer':
-            c.move_to(16,28);c.line_to(24,62);c.line_to(35,39);c.line_to(45,62);c.line_to(53,28)
+            rect(56,35,27,22,(.45,.75,.98))
+            c.move_to(56,55);c.line_to(66,42);c.line_to(72,49);c.line_to(78,44);c.line_to(83,51);c.line_to(83,57);c.line_to(56,57)
+            c.set_source_rgb(.35,.61,.26);c.fill()
+            for y,width in [(64,53),(71,53),(78,37)]:rect(30,y,width,3,(.54,.63,.76))
         elif kind=='sheets':
-            c.move_to(19,28);c.line_to(51,62);c.move_to(51,28);c.line_to(19,62)
+            for a,b,col in [(-.5,1.3,(.6,.33,.79)),(1.3,3.8,(.93,.36,.25)),(3.8,5.78,(.49,.77,.31))]:
+                c.move_to(59,59);c.arc(59,59,24,a,b);c.close_path()
+                c.set_source_rgb(*col);c.fill_preserve();c.set_source_rgb(1,1,1);c.set_line_width(1.3);c.stroke()
         elif kind=='slides':
-            c.move_to(23,62);c.line_to(23,28);c.line_to(38,28);c.curve_to(57,28,57,46,38,46);c.line_to(23,46)
+            rect(30,36,53,45,(.82,.85,.9));rect(32,38,49,41,(1,1,1))
+            for x,h in [(40,9),(54,17),(68,27)]:rect(x,72-h,8,h,tint(.22))
+            rect(36,73,41,2,(.55,.61,.7))
         else:
-            c.move_to(20,62);c.line_to(20,28);c.line_to(51,62);c.line_to(51,28)
-    c.set_line_width(7.7);c.set_line_join(cairo.LINE_JOIN_ROUND);c.set_line_cap(cairo.LINE_CAP_ROUND)
-    c.save();c.translate(0,1.2);c.set_source_rgba(1,1,1,.7);monogram();c.stroke();c.restore()
-    ink=cairo.LinearGradient(0,26,0,65);ink.add_color_stop_rgb(0,*shade(1.12));ink.add_color_stop_rgb(1,*shade(.63));c.set_source(ink);monogram();c.stroke()
-    # Small white app-type vignette within the vertical strip.
-    box(64.5,35,18,24,5);c.set_source_rgba(1,1,1,.96);c.fill()
-    c.set_source_rgb(*shade(.78));c.set_line_width(1.5)
-    if kind=='writer':
-        for y,w in ((41,10),(46,10),(51,7)):
-            c.move_to(68.5,y);c.line_to(68.5+w,y)
-        c.stroke()
-    elif kind=='sheets':
-        for x in (68,73.5,79):c.move_to(x,40);c.line_to(x,54)
-        for y in (40,47,54):c.move_to(68,y);c.line_to(79,y)
-        c.stroke()
+            for n in range(3):
+                rect(90,36+n*16,5,11,tint(-.14))
+                rect(34,58+n*10,46,2,tint(.55))
+            rect(31,53,2,31,tint(.39))
+        c.translate(0,5);c.scale(.585,.585)
+    def outline(pad=0):
+        c.move_to(4+pad,92-pad);c.line_to(4+pad,28)
+        c.arc(28,28,24-pad,math.pi,math.pi*1.5)
+        c.line_to(92-pad,4+pad);c.line_to(92-pad,92-pad);c.close_path()
+    c.save();c.translate(0,1.8);outline();c.set_source_rgba(.01,.03,.09,.21);c.fill();c.restore()
+    outline();gradient(4,92,[(0,tint(.13)),(1,tint(-.29))]);c.fill()
+    outline(2.4);c.set_source_rgb(1,1,1);c.fill()
+    outline(4.5);c.clip()
+    gradient(8,88,[(0,tint(.88)),(.4,tint(.59)),(.65,tint(.27)),(1,tint(-.15))]);c.paint()
+    c.move_to(5,5);c.line_to(91,5);c.line_to(91,28);c.curve_to(52,21,24,52,5,63)
+    c.close_path();c.set_source_rgba(1,1,1,.34);c.fill()
+    c.save();c.translate(32,35);c.rotate(.285)
+    rect(2,2,64,58,tint(.08));rect(0,0,64,58,(1,1,1))
+    if kind=='sheets':
+        for y in range(6,54,10):
+            for x in (7,30,48):rect(x,y,18 if x==7 else 14,6,tint(.24 if y==6 else .42))
+    elif kind=='writer':
+        for y,width in [(22,41),(32,41),(42,28)]:rect(16,y,width,3,tint(.42))
     elif kind=='slides':
-        c.move_to(68,53);c.line_to(79,53);c.stroke()
-        for x,y in ((69,47),(73.5,41),(78,45)):
-            c.move_to(x,51);c.line_to(x,y)
-        c.stroke()
+        c.arc(32,20,13,0,math.tau);c.set_source_rgb(*tint(.16));c.fill()
+        c.move_to(34,18);c.arc(34,18,14,-math.pi/2,0);c.close_path();c.set_source_rgb(1,1,1);c.fill()
+        for y in (38,45):rect(10,y,40,3,tint(.38))
     else:
-        c.move_to(69,40);c.line_to(69,54);c.stroke()
-        for y in (42,47,52):c.move_to(72,y);c.line_to(79,y)
-        c.stroke()
+        for y in (25,34,43):rect(9,y,41,2,tint(.48))
+        for y in (9,23,37,51):
+            c.arc(4,y,2.4,0,math.tau);c.set_source_rgb(*tint(-.16));c.fill()
+    c.restore()
+    c.select_font_face('DejaVu Sans',cairo.FONT_SLANT_NORMAL,cairo.FONT_WEIGHT_BOLD)
+    c.set_font_size(76)
+    ch={'writer':'W','sheets':'X','slides':'P','note':'N'}[kind]
+    a,b,w,h,*_=c.text_extents(ch)
+    c.translate(12,15)
+    c.scale((52 if kind=='writer' else 45)/w,53/h)
+    c.move_to(-a,-b);c.text_path(ch)
+    c.set_line_width(3);c.set_source_rgba(1,1,1,.77);c.stroke_preserve()
+    gradient(0,53,[(0,tint(.13)),(.55,tint(-.09)),(1,tint(-.48))]);c.fill()
     buf=io.BytesIO();surf.write_to_png(buf);return buf.getvalue()
+
 def office_shortcuts(on_desktop=False):
     icon_dir=P/'office-icons'
     icon_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -1351,7 +1391,7 @@ def office_shortcuts(on_desktop=False):
     count=0
     for kind,name,desc,flag,_ in OFFICE_APPS:
         command=['/usr/bin/evms-center','--office-notes'] if kind=='note' else ['/usr/bin/evms-center','--office-launch',kind]
-        asset=icon_dir/(kind+'.png')
+        asset=icon_dir/(kind+'-classic.png')
         create(asset,office_icon(kind),0o644)
         icon_value=str(asset).replace('\\','\\\\').replace('\n','\\n').replace('\r','\\r').replace('\t','\\t')
         data=("[Desktop Entry]\nType=Application\n"+f"Name={name}\nComment={desc}{' mit ONLYOFFICE' if flag else ''}\nExec={' '.join(command)}\nTryExec={command[0]}\nIcon={icon_value}\nTerminal=false\nCategories=Office;\n").encode('utf-8')
@@ -1359,9 +1399,13 @@ def office_shortcuts(on_desktop=False):
             target.mkdir(parents=True,exist_ok=True)
             path=target/('evms-office-'+kind+'.desktop')
             if create(path,data,0o755 if target!=menu_dir else 0o644):count+=1
-            elif kind in OLD_OFFICE_NAMES:
-                old=data.replace(('Name='+name).encode(),('Name='+OLD_OFFICE_NAMES[kind]).encode())
-                replace_factory_link(path,old,data)
+            else:
+                legacy=data.replace(b'-classic.png',b'.png')
+                if replace_factory_link(path,legacy,data):continue
+                if kind in OLD_OFFICE_NAMES:
+                    for original in (data,legacy):
+                        old=original.replace(('Name='+name).encode(),('Name='+OLD_OFFICE_NAMES[kind]).encode())
+                        if replace_factory_link(path,old,data):break
     return count
 def panel_cmd(start):
     # Replacing/restarting EVMS can leave the native panel intentionally absent.
@@ -1387,11 +1431,38 @@ def app_key(name):
     if key in ('chromium','chromium-browser','chromium browser','chromium-bin'):return 'chromium'
     return key
 
+OFFICE_KEYS={'5':'writer','6':'sheets','7':'slides','app:evms-office-note.desktop':'note'}
+OFFICE_GROUPS={'office-'+kind for kind in OFFICE_KEYS.values()}
+OFFICE_LABELS={entry[1] for entry in OFFICE_APPS}
+
+def office_window(task,key,instance):
+    import re
+    name=task.get_name()
+    title=name.strip().casefold() if isinstance(name,str) else ''
+    if title=='evms note' and (key in ('evms-center','evms-note','python3','') or instance=='evms-note'):
+        return 'office-note'
+    classes=(key,instance)
+    if not any('onlyoffice' in n or 'desktopeditors' in n for n in classes):return None
+    # Match the active document, never a browser tab with the same title.
+    name=re.split(r'\s+[-–—]\s+onlyoffice',title)[0].strip(' *')
+    ext=name.rsplit('.',1)[-1]
+    for kind,formats in [('writer',('doc','docx','docm','dotx','odt','rtf','txt')),
+                         ('sheets',('xls','xlsx','xlsm','xltx','ods','csv')),
+                         ('slides',('ppt','pptx','pptm','ppsx','odp'))]:
+        if ext in formats:return 'office-'+kind
+    for kind,stem in [('sheets','spreadsheet|tabelle|arbeitsmappe|kalkulationstabelle'),
+                      ('slides','presentation|präsentation|folie'),
+                      ('writer','document|dokument|textdokument')]:
+        if re.search(r'\b('+stem+r')\s*\d*\b',name):return 'office-'+kind
+    return None
+
 def task_key(task):
     key=app_key(getattr(task,"get_class_group_name",lambda:None)())
     instance=app_key(getattr(task,"get_class_instance_name",lambda:None)())
     if key in BROWSERS:return key
     if instance in BROWSERS:return instance
+    document=office_window(task,key,instance)
+    if document:return document
     group=getattr(task,'get_class_group',lambda:None)()
     if group:
         for method in ('get_id','get_name'):
@@ -1445,12 +1516,19 @@ def dock_groups(ids,pins,tasks,limit):
     targets={}
     for pin in ids:
         title,pix,app=pins[pin]
-        key=pin_key(pin,title,app)
+        kind=OFFICE_KEYS.get(pin)
+        key='office-'+kind if kind else pin_key(pin,title,app)
+        if kind:
+            title,pix,_=office_pin(kind,bool(groups.get(key)))
         if key and key not in ('xdg-open','env','sh','python3','exo-open'):
             targets[pin]=groups.pop(key,[])
         items.append((BROWSERS.get(key,title),pix,app))
     for key,windows in list(groups.items())[:limit]:
         first=windows[0]
+        if key in OFFICE_GROUPS:
+            title,pix,_=office_pin(key[7:],True)
+            items.append((title,pix,windows))
+            continue
         items.append((BROWSERS.get(key,first.get_name() or 'Fenster'),first.get_icon(),windows))
     if not items:items.append(('App hinzufügen',icon('list-add'),[]))
     return items,targets
@@ -1663,6 +1741,9 @@ class Dock:
             apps=[app for app in Gio.AppInfo.get_all() if app.get_id() and app.should_show()]
             if task:
                 key=task_key(task)
+                if key in OFFICE_GROUPS:
+                    self.add_keys([next(p for p,k in OFFICE_KEYS.items() if k==key[7:])],index)
+                    return
                 match=[app for app in apps if key in (app_key(app.get_id()),app_key(Path(app.get_executable() or '').name),app_key(app.get_startup_wm_class()))]
                 if len(match)==1:
                     self.add_keys([app_pin(match[0],self.pins)],index)
@@ -1767,7 +1848,10 @@ class Dock:
         ctx=cairo.Context(image)
         for i,(x,y,sz) in enumerate(self.geo):
             windows=self.targets.get(self.ids[i],[]) if i<len(self.ids) else self.items[i][2]
-            if windows:badge(ctx,x+.34*sz,y-.34*sz,len(windows))
+            if windows:
+                document=(self.ids[i] in OFFICE_KEYS if i<len(self.ids) else self.items[i][0] in OFFICE_LABELS)
+                if not document or len(windows)>1:
+                    badge(ctx,x+.34*sz,y+(.33 if document else -.34)*sz,len(windows))
         draw_shaped(w,c,image)
         mask=(max(0,int((W-width)/2)),max(0,H-self.gap-83),int(width),88)
         if mask!=self.shape:
@@ -1885,10 +1969,6 @@ class Dock:
             try:
                 if i<len(self.ids):
                     pin=self.ids[i]
-                    if pin in OFFICE_PINS:
-                        if office_command():office_launch(OFFICE_PINS[pin])
-                        else:office_menu()
-                        return True
                     if pin.startswith('local:'):item=resolve_pin(pin)
                 elif not self.ids and not item:
                     self.add_app(0)
@@ -1897,7 +1977,14 @@ class Dock:
                 self.screen.force_update()
                 live=[x for x in self.screen.get_windows() if not x.is_skip_tasklist() and x.get_pid()!=os.getpid()]
                 browser=pin_key(pin,self.items[i][0],item) if i<len(self.ids) else ''
-                if browser in BROWSERS:windows=[x for x in live if task_key(x)==browser]
+                if i<len(self.ids) and pin in OFFICE_KEYS:
+                    windows=[x for x in live if task_key(x)=='office-'+OFFICE_KEYS[pin]]
+                    if not windows:
+                        kind=OFFICE_KEYS[pin]
+                        if kind=='note' or office_command():office_launch(kind)
+                        else:office_menu()
+                        return True
+                elif browser in BROWSERS:windows=[x for x in live if task_key(x)==browser]
                 else:windows=[x for x in windows if x in live]
                 if len(windows)>1:
                     GLib.idle_add(self.choose_windows,windows)
