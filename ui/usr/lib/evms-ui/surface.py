@@ -994,6 +994,153 @@ def browser_frames():
             except OSError:continue
     return retry
 
+# Use the existing Xfce daemons, not another background idle loop. The
+# confirmed 60-minute profile is applied once; local edits afterwards win.
+POWER_STATUS=P/'power-status.txt'
+POWER_DONE=P/'.power-profile-264'
+POWER_MANAGER='xfce4-power-manager'
+POWER_PLUGGABLE='xfce4-screensaver'
+POWER_PREFIX='/xfce4-power-manager/'
+POWER_MINUTES=60
+
+def power_status():
+    try:return POWER_STATUS.read_text()[:600]
+    except OSError:return 'Das 60-Minuten-Energieprofil wird bei der nächsten EVMS-Anmeldung geprüft.'
+
+def power_bus_names():
+    bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
+    names=bus.call_sync('org.freedesktop.DBus','/org/freedesktop/DBus','org.freedesktop.DBus',
+                        'ListNames',None,None,Gio.DBusCallFlags.NO_AUTO_START,2000,None).unpack()[0]
+    return set(names)
+
+def power_locker(names):
+    if 'org.xfce.ScreenSaver' in names:return 'xfce'
+    # Debian Xfce can use Light Locker instead of xfce4-screensaver.
+    # Do not compete with another registered lock service.
+    if 'org.freedesktop.ScreenSaver' in names:
+        try:
+            bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
+            pid=bus.call_sync('org.freedesktop.DBus','/org/freedesktop/DBus','org.freedesktop.DBus',
+                'GetConnectionUnixProcessID',GLib.Variant('(s)',('org.freedesktop.ScreenSaver',)),
+                None,Gio.DBusCallFlags.NO_AUTO_START,2000,None).unpack()[0]
+            exe=Path(os.readlink(f'/proc/{pid}/exe')).name
+            if exe=='light-locker' and Path('/usr/bin/light-locker-command').is_file():return 'light'
+            if exe=='xfce4-screensaver':return 'xfce'
+        except (OSError,ValueError,GLib.Error):pass
+        return 'other'
+    if 'org.gnome.ScreenSaver' in names or 'org.mate.ScreenSaver' in names:return 'other'
+    return 'none'
+
+def power_missing(names=None):
+    if names is None:
+        try:names=power_bus_names()
+        except (OSError,GLib.Error):names=set()
+    missing=[]
+    if not Path('/usr/bin/xfce4-power-manager').is_file():missing.append(POWER_MANAGER)
+    if power_locker(names)=='none' and not Path('/usr/bin/xfce4-screensaver').is_file():
+        missing.append(POWER_PLUGGABLE)
+    return missing
+
+def power_can_suspend():
+    try:
+        bus=Gio.bus_get_sync(Gio.BusType.SYSTEM,None)
+        result=bus.call_sync('org.freedesktop.login1','/org/freedesktop/login1',
+             'org.freedesktop.login1.Manager','CanSuspend',None,None,
+             Gio.DBusCallFlags.NO_AUTO_START,2000,None).unpack()[0]
+        # Never schedule an operation that needs an unattended auth prompt.
+        return result=='yes'
+    except (OSError,GLib.Error,ValueError):return False
+
+def power_setting(channel,prop,kind,value):
+    args=['/usr/bin/xfconf-query','-c',channel,'-p',prop]
+    expected=str(value).lower() if isinstance(value,bool) else str(value)
+    old=sp.run(args,capture_output=True,text=True,timeout=4)
+    if old.returncode or old.stdout.strip()!=expected:
+        sp.run([*args,'-n','-t',kind,'-s',expected],check=True,capture_output=True,text=True,timeout=4)
+        actual=sp.check_output(args,text=True,timeout=4).strip()
+        if actual!=expected:raise ValueError('Energieeinstellung nicht bestätigt: '+prop)
+
+def power_wait(test):
+    for _ in range(12):
+        if test(power_bus_names()):return True
+        time.sleep(.25)
+    return False
+
+def power_setup(force=False):
+    import fcntl
+    # Called only by the EVMS session (or its System page), without root.
+    if os.environ.get('EVMS_SESSION')!='1' or os.environ.get('XDG_CONFIG_HOME')!=str(P) or os.getuid()==0:
+        return 'Nur innerhalb einer normalen EVMS-Sitzung verfügbar.'
+    def status(msg,done=False):
+        glass.write(POWER_STATUS,msg)
+        if done:glass.write(POWER_DONE,'1')
+        return msg
+    try:
+        P.mkdir(mode=0o700,parents=True,exist_ok=True)
+        with (P/'.power-profile.lock').open('a') as lock:
+            try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:return 'Energieprofil wird bereits eingerichtet.'
+            if POWER_DONE.exists() and not force:return power_status()
+            names=power_bus_names()
+            missing=power_missing(names)
+            if missing:
+                return status('Noch nicht aktiviert · benötigt: '+', '.join(missing)+'. In der Zentrale → System → Energieversorgung installieren.')
+            locker=power_locker(names)
+            if locker=='other':
+                return status('Vorhandene andere Bildschirmsperre erkannt. Keine automatische Änderung, um konkurrierende Sperren zu vermeiden.')
+            # Configure the lock before enabling an automatic sleep action.
+            if locker in ('none','xfce'):
+                for path,kind,value in (
+                    ('/saver/enabled','bool',True),('/saver/idle-activation/enabled','bool',True),
+                    ('/saver/idle-activation/delay','int',POWER_MINUTES),
+                    ('/lock/enabled','bool',True),('/lock/saver-activation/enabled','bool',True),
+                    ('/lock/saver-activation/delay','int',0),('/lock/sleep-activation','bool',True)):
+                    power_setting('xfce4-screensaver',path,kind,value)
+                if locker=='none':
+                    sp.Popen(['/usr/bin/xfce4-screensaver'],stdout=sp.DEVNULL,stderr=sp.DEVNULL,start_new_session=True)
+                    if not power_wait(lambda names:power_locker(names)=='xfce'):
+                        return status('Bildschirmsperre konnte nicht bestätigt werden. Standby wurde nicht aktiviert.')
+                locker='xfce'
+            # The signed update only modifies the private EVMS profile, not
+            # global logind, ACPI or other accounts. Light Locker follows the
+            # native X11 blank timer and Xfce's lock-before-suspend request.
+            can_sleep=power_can_suspend()
+            for prop,kind,value in (
+                ('lock-screen-suspend-hibernate','bool',True),
+                ('dpms-enabled','bool',True),('blank-on-ac','int',POWER_MINUTES),
+                ('dpms-on-ac-sleep','uint',0),('dpms-on-ac-off','uint',POWER_MINUTES),
+                ('inactivity-sleep-mode-on-ac','uint',1), # XFPM_DO_SUSPEND
+                ('inactivity-on-ac','uint',POWER_MINUTES if can_sleep else 0)):
+                power_setting(POWER_MANAGER,POWER_PREFIX+prop,kind,value)
+            if 'org.xfce.PowerManager' not in names:
+                sp.Popen(['/usr/bin/xfce4-power-manager'],stdout=sp.DEVNULL,stderr=sp.DEVNULL,start_new_session=True)
+                if not power_wait(lambda names:'org.xfce.PowerManager' in names):
+                    return status('Energieprofil gespeichert; Xfce-Energieverwaltung konnte nicht bestätigt werden. Erneut anmelden.')
+            if can_sleep:return status('60 Minuten · Sperren und Standby im Netzbetrieb konfiguriert. USB-Aufwecken am Gerät testen.',True)
+            if locker=='xfce':
+                return status('60 Minuten · Sperren und Bildschirm aus. Standby ist momentan nicht freigegeben oder wird nicht unterstützt.',True)
+            return status('60 Minuten · Bildschirm aus konfiguriert; Standby derzeit nicht verfügbar. Vorhandene Light-Locker-Sperre am Gerät prüfen.',True)
+    except (OSError,ValueError,sp.SubprocessError,GLib.Error) as err:
+        return status('Energieprofil nicht vollständig bestätigt · '+str(err)[:240])
+
+def power_usb_status():
+    # Read-only diagnostic: USB endpoint wake permission is not a guarantee
+    # that the host controller or firmware supports resume from suspend.
+    devices={}
+    for interface in Path('/sys/bus/usb/devices').glob('*:*'):
+        try:
+            if (interface/'bInterfaceClass').read_text().strip()!='03':continue
+            proto=(interface/'bInterfaceProtocol').read_text().strip()
+            if proto not in ('01','02'):continue
+            parent=interface.resolve().parent
+            wake=(parent/'power/wakeup').read_text().strip()
+            devices[('Tastatur' if proto=='01' else 'Maus',parent.name)]=wake
+        except OSError:continue
+    if not devices:return 'USB-Wecken: keine eindeutig auslesbare USB-Maus/Tastatur. Standby am Rechner testen.'
+    rows=[kind+': '+('aktiviert' if wake=='enabled' else 'nicht aktiviert' if wake=='disabled' else 'unbekannt')
+          for (kind,_),wake in sorted(devices.items())]
+    return 'USB-Wecken (Gerät): '+', '.join(rows)+'. Auch Controller und Firmware müssen das Aufwecken unterstützen.'
+
 def install_frames():
     folder=Path(GLib.get_user_data_dir())/'themes'/FRAME_NAME/'xfwm4'
     if not (folder/'themerc').is_file():

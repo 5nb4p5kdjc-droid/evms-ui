@@ -666,6 +666,11 @@ def widgets():
         except (OSError,ValueError,sp.SubprocessError,GLib.Error) as err:
             print('EVMS-Fenster:',err,file=sys.stderr)
     threading.Thread(target=configure_frames,daemon=True).start()
+    def setup_power():
+        # One-time native energy-profile migration, outside the GTK thread.
+        threading.Thread(target=surface.power_setup,daemon=True).start()
+        return False
+    GLib.timeout_add_seconds(8,setup_power)
     def configure_browser_frames():
         # A running browser owns its preferences. Recheck after it exits.
         try:
@@ -888,6 +893,7 @@ class Center(Gtk.Window):
             self.reload()
             self.page("System")
             self.action("Ton prüfen und Ausgabegerät wählen",self.audio_settings)
+            self.action("Energieversorgung · 1 Stunde",self.power_settings)
             for title,cmd in [("Dock sichern oder wiederherstellen","xfce4-panel-profiles"),("Farben und Symbole","xfce4-appearance-settings"),("Netzwerkverbindungen","nm-connection-editor"),("Alle Xfce-Einstellungen","xfce4-settings-manager"),("Abmelden oder ausschalten","xfce4-session-logout")]:
                 self.action(title,lambda cmd=cmd:self.launch(*cmd.split()))
         else:
@@ -932,6 +938,57 @@ class Center(Gtk.Window):
         self.office_page()
         self.software_page()
         self.show_all()
+
+    def power_settings(self):
+        dlg=Gtk.Dialog(title="EVMS · Energieversorgung",transient_for=self,modal=True)
+        dlg.add_button("Schließen",Gtk.ResponseType.CLOSE)
+        dlg.set_default_size(520,260)
+        box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=12,border_width=16)
+        dlg.get_content_area().add(box)
+        status=Gtk.Label(xalign=0,wrap=True,max_width_chars=58,label=surface.power_status())
+        box.add(status)
+        usb=Gtk.Label(xalign=0,wrap=True,max_width_chars=58,label=surface.power_usb_status())
+        box.add(usb)
+        box.add(Gtk.Label(xalign=0,wrap=True,label="Sperren statt abmelden: offene Programme bleiben erhalten. Maus oder Tastatur zum Wecken testen; sonst den Einschaltknopf kurz drücken."))
+        apply=Gtk.Button(label="60-Minuten-Profil übernehmen");box.add(apply)
+        install=Gtk.Button(label="Fehlende Debian-Komponenten installieren");box.add(install)
+        native=Gtk.Button(label="Xfce-Energieeinstellungen öffnen");box.add(native)
+        native.connect('clicked',lambda *_:self.launch('xfce4-power-manager-settings'))
+        def refresh():
+            status.set_text(surface.power_status())
+            usb.set_text(surface.power_usb_status())
+            install.set_sensitive(bool(surface.power_missing()))
+        def run_apply(*_):
+            import threading
+            apply.set_sensitive(False);install.set_sensitive(False)
+            status.set_text("Energieprofil wird geprüft …")
+            def result(message):
+                if dlg.get_visible():
+                    refresh();status.set_text(message);apply.set_sensitive(True)
+                return False
+            def worker():GLib.idle_add(result,surface.power_setup(True))
+            threading.Thread(target=worker,daemon=True).start()
+        def install_missing(*_):
+            missing=surface.power_missing()
+            if not missing:return
+            if not self.dialog("Nur die benötigten Debian-Pakete installieren? "+", ".join(missing)+". Persönliche Daten und Programme bleiben erhalten. Die Paketverwaltung fragt einmal nach Administratorrechten.",True):return
+            # Explicit, locally confirmed APT operation; do not allow removals.
+            try:
+                proc=sp.Popen(['/usr/bin/pkexec','/usr/bin/apt-get','--no-remove','--no-install-recommends','-y','install',*missing],stdin=sp.DEVNULL)
+            except OSError as err:
+                status.set_text(str(err));return
+            apply.set_sensitive(False);install.set_sensitive(False)
+            status.set_text("Debian-Komponenten werden installiert …")
+            def finished():
+                if proc.poll() is None:return True
+                if dlg.get_visible():
+                    if proc.returncode==0:run_apply()
+                    else:refresh();status.set_text("Installation nicht abgeschlossen.");apply.set_sensitive(True)
+                return False
+            GLib.timeout_add_seconds(1,finished)
+        apply.connect('clicked',run_apply)
+        install.connect('clicked',install_missing)
+        refresh();dlg.show_all();dlg.run();dlg.destroy()
 
     def audio_settings(self):
         dlg=Gtk.Dialog(title="EVMS · Ton",transient_for=self,modal=True)
