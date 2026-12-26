@@ -124,7 +124,7 @@ def card(c,key,w,h,day,usage,note):
             c.fill()
     else:
         text(c,'Notizen',22,33,16,(1,.85,.48,1),True)
-        text(c,'Öffnen  ↗',w-82,32,13,(1,.85,.48,1))
+        text(c,'+',w-45,35,23,(1,.85,.48,1))
 
 EVENTS=P/'termine.json'
 def events():
@@ -252,33 +252,97 @@ def tool_box(w):
     return box
 
 class QuickPages:
-    """The first page shares the original widget buffer, others are independent."""
     def __init__(self,tile):
         self.tile=tile
         self.folder=P/'quick-pages'
         self.windows={}
-        self.switch=Gtk.ComboBoxText()
-        self.switch.set_hexpand(True)
-        self.switch.set_size_request(95,-1)
-        self.line=Gtk.Box(spacing=4)
-        self.line.pack_start(self.switch,True,True,0)
-        self.line.add(tool_button('↗',lambda:self.open(self.switch.get_active_id())))
-        self.line.add(tool_button('＋',self.create))
-        tile.box.pack_start(self.line,False,False,0)
-        self.reload('first')
-        self.switch.connect('changed',self.choose)
-    def reload(self,selected):
-        self.loading=True
-        self.switch.remove_all()
+        tile.view=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=2)
+        tile.scroll(tile.view)
+        css=Gtk.CssProvider()
+        css.load_from_data(b"""
+        .evms-tile button.page-row {background:transparent; color:white; border:none; box-shadow:none; text-shadow:none; padding:5px 8px; border-radius:9px;}
+        .evms-tile button.page-row:hover, .evms-tile button.page-row:focus {background:rgba(255,255,255,.17);}
+        .note-sheet {background:rgba(36,30,39,.78); border:1px solid rgba(255,226,164,.48); border-radius:24px; padding:24px;}
+        .note-sheet label, .note-sheet entry, .note-sheet textview, .note-sheet text, .note-sheet button {color:white; text-shadow:none;}
+        .note-sheet textview, .note-sheet text, .note-sheet scrolledwindow, .note-sheet entry {background:transparent; border:none; box-shadow:none; font-size:17px;}
+        .note-sheet entry {font-weight:bold; font-size:23px; color:#ffe29e;}
+        .note-sheet button {background:rgba(255,255,255,.12); border:none; box-shadow:none; border-radius:12px; padding:7px 14px;}
+        .note-sheet button:hover, .note-sheet button:checked {background:rgba(255,209,111,.35);}
+        """)
+        Gtk.StyleContext.add_provider_for_screen(tile.win.get_screen(),css,710)
+        self.reload()
+    def rows(self):
         rows=[]
-        for key in ['first']+[f.stem for f in sorted(self.folder.glob('*.json'),reverse=True)]:
-            try:page=self.read(key)
+        for path in sorted(self.folder.glob('*.json'),reverse=True):
+            if path.stem=='first':continue
+            try:page=self.read(path.stem)
             except (OSError,ValueError):continue
-            rows.append((key,page))
+            rows.append((path.stem,page))
+        try:
+            page=self.read('first')
+            page['body']=self.tile.saved
+            if page['title']=='Schnellnotiz':page['title']=''
+            if page['title'].strip() or page['body'].strip():rows.append(('first',page))
+        except (OSError,ValueError):pass
         for key,page in sorted(rows,key=lambda pair:not pair[1]['important']):
-            self.switch.append(key,('★ ' if page['important'] else '')+(page['title'] or 'Ohne Titel')[:20])
-        self.switch.set_active_id(selected)
-        self.loading=False
+            title=page['title'].strip() or page['body'].strip() or 'Ohne Titel'
+            yield key,('★ ' if page['important'] else '')+title.splitlines()[0]
+    def reload(self):
+        view=self.tile.view
+        for child in view.get_children():child.destroy()
+        from gi.repository import Pango
+        for key,name in self.rows():
+            button=Gtk.Button(label=name)
+            button.get_style_context().add_class('page-row')
+            label=button.get_child()
+            label.set_xalign(0)
+            label.set_ellipsize(Pango.EllipsizeMode.END)
+            label.set_max_width_chars(23)
+            button.set_tooltip_text(name)
+            button.connect('clicked',lambda _,k=key:self.open(k))
+            view.pack_start(button,False,False,0)
+        view.show_all()
+    def create(self):
+        self.open(str(time.time_ns()),True)
+    def focus(self,w):
+        screen=w.get_screen()
+        monitor=screen.get_monitor_at_window(self.tile.win.get_window()) if self.tile.win.get_window() else 0
+        others=[]
+        w.connect('destroy',lambda *_:[v.destroy() for v in others])
+        def paint(win,c,pix):
+            if pix:
+                c.save()
+                c.scale(win.get_allocated_width()/pix.get_width(),win.get_allocated_height()/pix.get_height())
+                Gdk.cairo_set_source_pixbuf(c,pix,0,0)
+                c.get_source().set_filter(cairo.FILTER_NEAREST)
+                c.paint();c.restore()
+            c.set_source_rgba(.04,.05,.1,.48 if pix else 1)
+            c.paint()
+            return False
+        for i in range(screen.get_n_monitors()):
+            g=screen.get_monitor_geometry(i)
+            win=w if i==monitor else Gtk.Window()
+            if win!=w:
+                others.append(win)
+                win.set_accept_focus(False)
+                win.connect('delete-event',lambda *_: (w.close(),True)[1])
+            try:
+                shot=Gdk.pixbuf_get_from_window(screen.get_root_window(),g.x,g.y,g.width,g.height)
+                pix=shot.scale_simple(max(1,g.width//18),max(1,g.height//18),GdkPixbuf.InterpType.BILINEAR) if shot else None
+            except (GLib.Error,RuntimeError):pix=None
+            win.set_app_paintable(True)
+            win.set_decorated(False)
+            win.set_keep_above(True)
+            win.set_skip_taskbar_hint(win!=w)
+            win.move(g.x,g.y)
+            win.set_default_size(g.width,g.height)
+            win.connect('draw',paint,pix)
+            win.fullscreen_on_monitor(screen,i)
+            if win==w:
+                w.get_child().set_size_request(min(680,max(260,g.width-80)),min(490,max(180,g.height-100)))
+        for win in others:win.show_all()
+        signal=screen.connect('monitors-changed',lambda *_:w.close())
+        w.connect('destroy',lambda *_:screen.disconnect(signal))
     def read(self,key):
         page={'title':'Schnellnotiz','important':False,'body':''}
         path=self.folder/(key+'.json')
@@ -286,26 +350,18 @@ class QuickPages:
         if not isinstance(page,dict) or not all(isinstance(page.get(k),str) for k in ('title','body')) or type(page.get('important'))!=bool:
             raise ValueError('Notizformat')
         return page
-    def choose(self,*args):
-        if self.loading:return
-        key=self.switch.get_active_id()
-        self.reload('first')
-        if key:self.open(key)
-    def create(self):
-        key=str(time.time_ns())
-        glass.write(self.folder/(key+'.json'),json.dumps(dict(title='',important=False,body='')))
-        self.reload('first')
-        self.open(key)
-    def open(self,key):
-        if not key:return
-        if key in self.windows:
-            self.windows[key].present()
+    def open(self,key,new=False):
+        if self.windows:
+            next(iter(self.windows.values())).present()
             return
-        page=self.read(key)
+        page=dict(title='',important=False,body='') if new else self.read(key)
+        if key=='first' and page['title']=='Schnellnotiz':page['title']=''
         w=self.windows[key]=Gtk.Window(title=page['title'] or 'Neue Notiz')
-        w.set_default_size(485,370)
-        w.set_position(Gtk.WindowPosition.CENTER)
         box=tool_box(w)
+        box.set_border_width(0)
+        box.set_halign(Gtk.Align.CENTER)
+        box.set_valign(Gtk.Align.CENTER)
+        box.get_style_context().add_class('note-sheet')
         line=Gtk.Box(spacing=8)
         title=Gtk.Entry(placeholder_text='Überschrift',text=page['title'])
         pin=Gtk.ToggleButton(label='★ Wichtig')
@@ -319,11 +375,22 @@ class QuickPages:
         sw=Gtk.ScrolledWindow()
         sw.add(body);box.pack_start(sw,True,True,0)
         status=Gtk.Label(xalign=0)
-        box.pack_end(status,False,False,0)
+        footer=Gtk.Box(spacing=8)
+        footer.pack_start(status,True,True,0)
+        footer.add(tool_button('Fertig',w.close))
+        box.pack_end(footer,False,False,0)
+        title.connect('activate',lambda *_:body.grab_focus())
+        def escape(_,event):
+            if event.keyval==Gdk.KEY_Escape:
+                w.close()
+                return True
+            return False
+        w.connect('key-press-event',escape)
         def save(*args):
             buf=body.get_buffer()
             label=title.get_text()
             info=dict(title=label,important=pin.get_active(),body='' if key=='first' else buf.get_text(*buf.get_bounds(),True))
+            if new and not any(info.values()) and not (self.folder/(key+'.json')).exists():return False
             try:
                 glass.write(self.folder/(key+'.json'),json.dumps(info,ensure_ascii=False))
                 if key=='first' and getattr(self.tile,'error',False):raise OSError()
@@ -332,13 +399,14 @@ class QuickPages:
                 return True
             status.set_text('Lokal gespeichert')
             w.set_title(label or 'Neue Notiz')
-            if info['title']!=page['title'] or info['important']!=page['important']:self.reload('first')
+
             page.update(info)
             return False
         title.connect('changed',save);pin.connect('toggled',save)
         if key!='first':body.get_buffer().connect('changed',save)
         w.connect('delete-event',save)
-        w.connect('destroy',lambda *_:self.windows.pop(key,None))
+        w.connect('destroy',lambda *_:(self.windows.pop(key,None),self.reload()))
+        self.focus(w)
         w.show_all();w.present()
         (body if page['title'] else title).grab_focus()
 
@@ -432,13 +500,12 @@ class Tile:
             w.get_style_context().add_class('evms-tile')
             Gtk.StyleContext.add_provider_for_screen(w.get_screen(),css,700)
             if key=='note':
-                self.view=Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
-                self.buf=self.view.get_buffer()
+                self.buf=Gtk.TextBuffer()
                 self.saved=read_note()
                 self.buf.set_text(self.saved)
                 self.buf.connect('changed',self.write_note)
                 self.pages=QuickPages(self)
-                self.scroll(self.view)
+
             else:
                 self.box.set_no_show_all(True)
                 self.box.hide()
@@ -523,9 +590,9 @@ class Tile:
             popup(e,items)
         elif e.button==1 and e.type==Gdk.EventType.BUTTON_PRESS:
             if self.key=='note' and e.y<40 and e.x>w.get_allocated_width()-90:
-                self.pages.open('first');return True
+                self.pages.create();return True
             if self.key=='note' and e.y>=40:
-                self.view.grab_focus();return False
+                return False
             if self.key=='calendar':
                 if self.editing and e.x<55 and e.y<42:
                     self.editing=False;self.box.hide();self.box.set_no_show_all(True);w.queue_draw();return True
@@ -568,6 +635,7 @@ class Tile:
         if k=='note' and not getattr(self,'error',False) and self.saved!=note:
             self.saved=note
             self.buf.set_text(note)
+            self.pages.reload()
         if k=='clock':self.data,wh=clock_layout(data,d,rs)
         else:wh={
             'calendar':(242,211),'storage':(242,118),'note':(298,207)}[k]
