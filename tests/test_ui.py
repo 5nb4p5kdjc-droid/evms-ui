@@ -222,6 +222,35 @@ with tempfile.TemporaryDirectory() as h:
             launch.assert_not_called()
             schedule.call_args.args[1]()
             launch.assert_called_once_with(['xfce4-session-logout','--halt'])
+    # The first click opens a menu, never a power operation.
+    with patch.dict(helper.action.__globals__,power_menu=lambda w,e:menu_called.append((w,e))):
+        menu_called=[]
+        helper.action(0,None,None)
+        assert menu_called==[(None,None)]
+    with patch.object(Gtk.Menu,'popup_at_pointer') as show,patch.object(surface.GLib,'idle_add') as idle,patch.object(api['sp'],'Popen') as launch:
+        menu=api['power_menu'](None,None)
+        assert len(menu.get_children())==3
+        assert [x.get_child().get_children()[1].get_text() for x in menu.get_children()]==['Sperren','Neustart','Herunterfahren']
+        show.assert_called_once();launch.assert_not_called();idle.assert_not_called()
+        menu.get_children()[0].activate();idle.assert_called_once()
+        launch.assert_not_called()
+        menu.destroy()
+    # Native lock invocation and error handling; no custom authentication.
+    with patch.object(surface,'power_bus_names',return_value={'org.xfce.ScreenSaver'}),patch.object(surface.GLib,'timeout_add') as schedule,patch.object(api['sp'],'Popen') as launch:
+        assert api['lock_screen'](None)
+        assert launch.call_args.args[0]==['/usr/bin/xfce4-screensaver-command','--lock']
+        launch.return_value.poll.return_value=0
+        assert schedule.call_args.args[1]()==False
+    with patch.object(surface,'power_bus_names',return_value=set()),patch.dict(api['lock_screen'].__globals__,power_error=lambda *args:None),patch.object(api['sp'],'Popen') as launch:
+        assert not api['lock_screen'](None)
+        launch.assert_not_called()
+    with patch.object(Gtk,'MessageDialog') as d,patch.object(api['sp'],'Popen') as launch:
+        d.return_value.run.return_value=Gtk.ResponseType.CANCEL
+        api['quick_action'](None,'restart');launch.assert_not_called()
+        d.return_value.run.return_value=Gtk.ResponseType.YES
+        api['quick_action'](None,'restart')
+        launch.assert_called_once_with(['/usr/bin/xfce4-session-logout','--reboot'])
+    print('PASS: power menu first-click safe, native lock, confirmed restart and shutdown')
     window.hide();center.hide();print('PASS: real GTK Office center, shortcut creation, note migration, hierarchy, persistent formatting, undo/redo, checklist, attachments, backup import, HTML export, notch confirmation')
 
     assert surface.selection((500,-4),(-2,300),400,240)==(0,0,400,240)
