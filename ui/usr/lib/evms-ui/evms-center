@@ -557,6 +557,85 @@ def notch_delay(island,t,hello):
     if 2.06<t%4.45<2.63:return 32
     return 70 if island.hover else 100
 
+def libre_packages(lines):
+    found=[]
+    for line in lines.splitlines():
+        bits=line.split()
+        if len(bits)!=2 or bits[0][:2] not in ('ii','hi','rc'):continue
+        name=bits[1]
+        if re.fullmatch(r'(?:libreoffice(?:[0-9]+\.[0-9]+)?|libobasis[0-9]+\.[0-9]+)(?:-[a-z0-9.+-]+)?(?::[a-z0-9-]+)?',name):
+            found.append(name)
+    return sorted(set(found))
+
+def libre_plan():
+    data=sp.check_output(['/usr/bin/dpkg-query','-W',r'-f=$'+'{db:Status-Abbrev}'+r'\t$'+'{binary:Package}'+r'\n'],text=True,timeout=10)
+    packages=libre_packages(data)
+    commands=[]
+    if packages:commands.append(['/usr/bin/dpkg','--purge',*packages])
+    def installed(args):
+        return sp.run(args,timeout=10,stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode==0
+    app='org.libreoffice.LibreOffice'
+    if Path('/usr/bin/flatpak').exists():
+        for scope in ('--user','--system'):
+            if installed(['/usr/bin/flatpak','info',scope,app]):
+                commands.append(['/usr/bin/flatpak','uninstall',scope,'--noninteractive',app])
+    if Path('/usr/bin/snap').exists() and installed(['/usr/bin/snap','list','libreoffice']):
+        commands.append(['/usr/bin/snap','remove','libreoffice'])
+    return commands
+
+def remove_libre(parent=None,automatic=False):
+    flag=PROFILE/'libreoffice-2.6.2-offered'
+    if automatic and flag.exists():return False
+    def message(title,detail,ask=False):
+        msg=Gtk.MessageDialog(transient_for=parent,modal=True,text=title,
+            message_type=Gtk.MessageType.QUESTION if ask else Gtk.MessageType.INFO,
+            buttons=Gtk.ButtonsType.NONE if ask else Gtk.ButtonsType.OK)
+        msg.format_secondary_text(detail)
+        if ask:
+            msg.add_button('Abbrechen',Gtk.ResponseType.CANCEL)
+            msg.add_button('LibreOffice deinstallieren',Gtk.ResponseType.OK)
+            msg.set_default_response(Gtk.ResponseType.CANCEL)
+        result=msg.run()
+        msg.destroy()
+        return result==Gtk.ResponseType.OK
+    def failed(err):
+        message('LibreOffice konnte nicht vollständig entfernt werden',str(err)[:600]+'\nErneut versuchen unter EVMS-Zentrale → Programme.')
+        return False
+    def advance():
+        if not plan:
+            if libre_plan():return failed('Es wurden noch LibreOffice-Pakete gefunden.')
+            message('LibreOffice wurde deinstalliert','Die geprüften Paketverwaltungen melden keine LibreOffice-Installation mehr.')
+            return False
+        cmd=plan.pop(0)
+        if cmd[0]=='/usr/bin/dpkg':
+            result=sp.run([cmd[0],'--no-act',*cmd[1:]],capture_output=True,text=True,timeout=30)
+            if result.returncode:return failed(result.stderr or 'Paketabhängigkeiten verhindern die Entfernung.')
+        if cmd[0] in ('/usr/bin/dpkg','/usr/bin/snap'):cmd=['/usr/bin/pkexec',*cmd]
+        proc=sp.Popen(cmd,stdin=sp.DEVNULL)
+        def wait():
+            if proc.poll() is None:return True
+            if proc.returncode:return failed('Abgebrochen oder durch die Paketverwaltung abgelehnt.')
+            try:return advance()
+            except (OSError,sp.SubprocessError) as err:return failed(err)
+        GLib.timeout_add(450,wait)
+        return False
+    try:
+        plan=libre_plan()
+        if automatic:surface.glass.write(flag,'1')
+        if not plan:
+            if not automatic:message('Keine LibreOffice-Installation gefunden','Geprüft wurden Debian-Pakete, Flatpak und Snap.')
+            return False
+        detail='Schließe LibreOffice und speichere offene Dateien. Systempakete werden für alle Benutzer dieses Computers entfernt. Dokumente, persönliche Profile und ONLYOFFICE bleiben erhalten.'
+        if not surface.office_command():detail+='\nONLYOFFICE wurde noch nicht gefunden.'
+        detail+='\n\n'+', '.join(str(len(cmd)-2)+' Debian-Pakete' if cmd[0]=='/usr/bin/dpkg' else 'Flatpak '+cmd[2] if cmd[0]=='/usr/bin/flatpak' else 'Snap' for cmd in plan)
+        if not message('LibreOffice von diesem Computer entfernen?',detail,True):return False
+        for f in Path('/proc').glob('[0-9]*/comm'):
+            try:name=f.read_text(errors='replace').strip()
+            except OSError:continue
+            if name in ('soffice.bin','soffice','oosplash'):return failed('LibreOffice ist noch geöffnet.')
+        return advance()
+    except (OSError,sp.SubprocessError) as err:return failed(err)
+
 def widgets():
     screen=Gdk.Screen.get_default()
     display=Gdk.Display.get_default()
@@ -753,6 +832,7 @@ def widgets():
     tick()
     GLib.timeout_add_seconds(1,refresh)
     GLib.timeout_add_seconds(5,sync)
+    GLib.timeout_add_seconds(12,remove_libre,None,True)
     Gtk.main()
 
 class Center(Gtk.Window):
@@ -972,6 +1052,7 @@ class Center(Gtk.Window):
         self.software_toggle.connect("clicked",self.toggle_software)
         self.box.add(self.software_toggle)
         self.action("Programme jetzt prüfen",self.check_software)
+        self.action("LibreOffice deinstallieren …",lambda:remove_libre(self))
         self.action("Bildschirmfoto deinstallieren …",self.remove_screenshooter)
         self.note("Automatische Downloads nutzen nur die im signierten EVMS-Update hinterlegten, geprüften Quellen. Persönliche Dateien bleiben lokal.")
         self.system_button.set_label("Systemstatus wird geprüft …")
