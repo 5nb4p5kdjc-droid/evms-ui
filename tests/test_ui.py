@@ -5,6 +5,13 @@ with tempfile.TemporaryDirectory() as h:
     p=Path(h)/'.config/evms-desktop';p.mkdir(parents=True)
     os.environ.update(HOME=h,EVMS_SESSION='1',XDG_CONFIG_HOME=str(p))
     api=runpy.run_path(str(Path(__file__).resolve().parents[1]/'ui/usr/lib/evms-ui/evms-center'),run_name='test');Gtk=api['Gtk'];surface=api['surface']
+    # A cold Office launch goes straight to the editor without importing GTK.
+    binary=Path(h)/'onlyoffice-desktopeditors';binary.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n');binary.chmod(0o700)
+    env=dict(os.environ,PATH=str(binary.parent)+':'+os.environ['PATH'])
+    entry=Path(__file__).resolve().parents[1]/'ui/usr/lib/evms-ui/evms-center'
+    for kind,flag in [('writer','word'),('sheets','cell'),('slides','slide')]:
+        result=subprocess.check_output(['/usr/bin/python3','-I',str(entry),'--office-launch',kind],env=env,text=True,timeout=5)
+        assert result.strip()=='--new:'+flag
     assert api['libre_packages']('ii libreoffice-writer\nii onlyoffice-desktopeditors\nrc libreoffice-core:amd64\nii libobasis24.2-calc\nii libreofficefoo\nii --force-all')==['libobasis24.2-calc','libreoffice-core:amd64','libreoffice-writer']
     with patch.object(subprocess,'Popen') as launch,patch.object(Gtk,'MessageDialog') as dialog,patch.dict(api['remove_libre'].__globals__,libre_plan=lambda:[['/usr/bin/dpkg','--purge','libreoffice-writer']]):
         dialog.return_value.run.return_value=Gtk.ResponseType.CANCEL
@@ -366,6 +373,7 @@ with tempfile.TemporaryDirectory() as h:
     wm=Mock()
     wm.Screen.get_default.return_value.get_active_window.return_value=task
     wm.Screen.get_default.return_value.get_windows_stacked.return_value=[task]
+    wm.Screen.get_default.return_value.get_windows.return_value=[task]
     wm.WindowType=NS(NORMAL=1,DIALOG=2)
     wm.WindowActions=NS(MINIMIZE=1,MAXIMIZE=2,UNMAXIMIZE=4,CLOSE=8)
     with patch.object(surface.GLib,'timeout_add'):
@@ -411,7 +419,7 @@ with tempfile.TemporaryDirectory() as h:
     screen=wm.Screen.get_default.return_value
     screen.get_windows_stacked.return_value=[left,right]
     screen.get_active_window.return_value=right
-    keys.poll()
+    keys.invalidate();keys.poll()
     assert set(keys.bars)=={10,11} and all(b.win.get_visible() for b in keys.bars.values())
     assert keys.bars[10].win.target==(356,0,144,38)
     assert keys.bars[11].win.target==(856,0,144,34)
@@ -420,12 +428,20 @@ with tempfile.TemporaryDirectory() as h:
     bar.press(bar.win,event);bar.release(bar.win,event)
     left.minimize.assert_called_once();right.minimize.assert_not_called()
     left.is_minimized.return_value=True
-    keys.poll()
+    keys.invalidate();keys.poll()
     assert set(keys.bars)=={11}
     blocker=browser_mock('other',500,13)
     screen.get_windows_stacked.return_value.append(blocker)
-    keys.poll()
+    keys.invalidate();keys.poll()
     assert not keys.bars
+    # Repeated idle polls no longer rescan every browser window; a window
+    # event or the one-second fallback must still restore correct controls.
+    with patch.object(keys,'sync_browsers',wraps=keys.sync_browsers) as scans,patch.object(surface.time,'monotonic',return_value=100):
+        keys.invalidate()
+        for _ in range(10):keys.poll()
+        assert scans.call_count==1
+        keys.invalidate();keys.poll()
+        assert scans.call_count==2
     print('PASS: independent browser controls, inactive monitor, minimize and occlusion')
     keys.win.destroy()
     print('PASS: custom title buttons, GTK migration, target changes, unsupported actions and fullscreen')
@@ -436,10 +452,18 @@ with tempfile.TemporaryDirectory() as h:
         tile.update(dict(clock=True),dict(dialOpacity=77),[(0,0,1920,1080)],(1,1),'')
         assert paint.call_count==2
     tile.win.destroy()
-    assert api['notch_delay'](quiet,30,0)>=70
+    assert api['notch_delay'](quiet,30,0)>=200
     quiet.hover=True
     assert api['notch_delay'](quiet,30,0)==16
-    print('PASS: frame assets, GTK CSS, layout, idle redraw suppression and hover response')
+    with patch.dict(api['Helper'].check.__globals__,media=Mock()) as env:
+        helper=api['Helper']()
+        with patch.object(surface.time,'monotonic',return_value=10):
+            for _ in range(10):
+                helper.check();helper.detected(False)
+        assert env['media'].call_count==1
+        with patch.object(surface.time,'monotonic',return_value=16):helper.check()
+        assert env['media'].call_count==2
+    print('PASS: frame assets, GTK CSS, layout, idle redraw suppression, media polling budget and hover response')
     chrome=Mock()
     chrome.get_executable.return_value='/usr/bin/google-chrome-stable'
     chrome.get_commandline.return_value='/usr/bin/google-chrome-stable %U'
@@ -475,7 +499,22 @@ with tempfile.TemporaryDirectory() as h:
         dock.press_at=(0,0)
         surface.Dock.release(dock,None,event)
     chrome.launch.assert_called_once()
-    print('PASS: Chrome reuse, launch debounce and distinct Chrome/Firefox/Chromium groups')
+    pending={}
+    launch=Mock()
+    with patch.object(surface.time,'monotonic',return_value=10):
+        assert surface.launch_once(pending,'office-writer',launch)
+        assert not surface.launch_once(pending,'office-writer',launch)
+    with patch.object(surface.time,'monotonic',return_value=23):
+        assert surface.launch_once(pending,'office-writer',launch)
+    assert launch.call_count==2
+    with patch.object(surface.sp,'Popen') as spawn:
+        surface.software_schedule()
+        cmd=spawn.call_args.args[0]
+        if Path('/usr/bin/nice').exists():assert '/usr/bin/nice' in cmd
+        if Path('/usr/bin/ionice').exists():assert '/usr/bin/ionice' in cmd
+        surface.software_schedule(True)
+        assert spawn.call_args.args[0]==['/usr/bin/evms-center','--software-check','--now']
+    print('PASS: Chrome reuse, launch debounce, lower-priority background downloads and distinct groups')
     # Classic Office geometry, folded pages and document type changes within
     # a shared ONLYOFFICE window. Retain the paper when minimized.
     office_ids=list(surface.OFFICE_KEYS)
@@ -644,3 +683,4 @@ with tempfile.TemporaryDirectory() as h:
     snap.place(item,d.monitor,0)
     item.maximize.assert_called_once()
     print('PASS: quick pages, stopwatch, conditional media, launcher, toggle, desktop peek, monitor split')
+
