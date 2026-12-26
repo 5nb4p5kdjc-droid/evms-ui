@@ -22,6 +22,46 @@ with tempfile.TemporaryDirectory() as h:
             api['remove_libre']()
             assert '--no-act' in sim.call_args.args[0]
             launch.assert_not_called()
+    # Native energy profile: no logout, no forced suspend, no root commands.
+    names={'org.xfce.ScreenSaver','org.xfce.PowerManager'}
+    with patch.object(surface.os,'getuid',return_value=1000),patch.object(surface,'power_bus_names',return_value=names),patch.object(surface,'power_missing',return_value=[]),patch.object(surface,'power_can_suspend',return_value=True),patch.object(surface,'power_setting') as setting,patch.object(surface.sp,'Popen') as spawn:
+        result=surface.power_setup(True)
+        assert 'Sperren und Standby' in result and surface.POWER_DONE.exists()
+        calls=[call.args for call in setting.call_args_list]
+        assert ('xfce4-screensaver','/saver/idle-activation/delay','int',60) in calls
+        assert ('xfce4-screensaver','/lock/enabled','bool',True) in calls
+        assert ('xfce4-screensaver','/lock/saver-activation/delay','int',0) in calls
+        assert ('xfce4-power-manager','/xfce4-power-manager/lock-screen-suspend-hibernate','bool',True) in calls
+        assert ('xfce4-power-manager','/xfce4-power-manager/inactivity-sleep-mode-on-ac','uint',1) in calls
+        assert calls[-1]==('xfce4-power-manager','/xfce4-power-manager/inactivity-on-ac','uint',60)
+        assert calls.index(('xfce4-screensaver','/lock/enabled','bool',True))<len(calls)-1
+        spawn.assert_not_called()
+        setting.reset_mock()
+        assert surface.power_setup()==result
+        setting.assert_not_called()  # do not overwrite later manual edits
+        with patch.object(surface,'power_can_suspend',return_value=False):
+            result=surface.power_setup(True)
+            assert 'Bildschirm aus' in result
+            assert setting.call_args.args==('xfce4-power-manager','/xfce4-power-manager/inactivity-on-ac','uint',0)
+        setting.reset_mock()
+        with patch.object(surface,'power_missing',return_value=['xfce4-screensaver']):
+            assert 'Noch nicht aktiviert' in surface.power_setup(True)
+        setting.assert_not_called();spawn.assert_not_called()
+        with patch.object(surface,'power_locker',return_value='other'):
+            assert 'andere Bildschirmsperre' in surface.power_setup(True)
+        setting.assert_not_called()
+        setting.side_effect=ValueError('Pflicht-Sperre nicht bestätigt')
+        assert 'nicht vollständig bestätigt' in surface.power_setup(True)
+        assert setting.call_count==1 and setting.call_args.args[0]=='xfce4-screensaver'
+        spawn.assert_not_called()
+    surface.POWER_DONE.unlink(missing_ok=True)
+    # First start: a locker that cannot be confirmed must never enable suspend.
+    with patch.object(surface.os,'getuid',return_value=1000),patch.object(surface,'power_bus_names',return_value=set()),patch.object(surface,'power_missing',return_value=[]),patch.object(surface,'power_locker',return_value='none'),patch.object(surface,'power_wait',return_value=False),patch.object(surface,'power_setting') as setting,patch.object(surface.sp,'Popen') as spawn:
+        assert 'Standby wurde nicht aktiviert' in surface.power_setup(True)
+        assert not surface.POWER_DONE.exists()
+        assert all(call.args[0]=='xfce4-screensaver' for call in setting.call_args_list)
+        assert spawn.call_args.args[0]==['/usr/bin/xfce4-screensaver']
+    print('PASS: one-hour native energy profile, lock-first, fallback, no unattended root, manual changes preserved')
     center=api['Center']();assert center.tabs.get_n_pages()==8;center.tabs.set_current_page(6)
     assert center.tabs.get_tab_label_text(center.tabs.get_nth_page(center.office_index))=='Office'
     with patch.object(surface,'office_command',return_value=None),patch.object(surface.GLib,'get_user_data_dir',return_value=str(Path(h)/'menu')),patch.object(surface.GLib,'get_user_special_dir',return_value=str(Path(h)/'Desktop')):
