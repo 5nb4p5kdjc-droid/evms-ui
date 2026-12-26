@@ -5,6 +5,16 @@ with tempfile.TemporaryDirectory() as h:
     p=Path(h)/'.config/evms-desktop';p.mkdir(parents=True)
     os.environ.update(HOME=h,EVMS_SESSION='1',XDG_CONFIG_HOME=str(p))
     api=runpy.run_path(str(Path(__file__).resolve().parents[1]/'ui/usr/lib/evms-ui/evms-center'),run_name='test');Gtk=api['Gtk'];surface=api['surface']
+    assert api['libre_packages']('ii libreoffice-writer\nii onlyoffice-desktopeditors\nrc libreoffice-core:amd64\nii libobasis24.2-calc\nii libreofficefoo\nii --force-all')==['libobasis24.2-calc','libreoffice-core:amd64','libreoffice-writer']
+    with patch.object(subprocess,'Popen') as launch,patch.object(Gtk,'MessageDialog') as dialog,patch.dict(api['remove_libre'].__globals__,libre_plan=lambda:[['/usr/bin/dpkg','--purge','libreoffice-writer']]):
+        dialog.return_value.run.return_value=Gtk.ResponseType.CANCEL
+        api['remove_libre']()
+        launch.assert_not_called()
+        dialog.return_value.run.return_value=Gtk.ResponseType.OK
+        with patch.object(subprocess,'run',return_value=subprocess.CompletedProcess([],1,stderr='dependency')) as sim:
+            api['remove_libre']()
+            assert '--no-act' in sim.call_args.args[0]
+            launch.assert_not_called()
     center=api['Center']();assert center.tabs.get_n_pages()==8;center.tabs.set_current_page(6)
     assert center.tabs.get_tab_label_text(center.tabs.get_nth_page(center.office_index))=='Office'
     with patch.object(surface,'office_command',return_value=None),patch.object(surface.GLib,'get_user_data_dir',return_value=str(Path(h)/'menu')),patch.object(surface.GLib,'get_user_special_dir',return_value=str(Path(h)/'Desktop')):
@@ -584,6 +594,15 @@ with tempfile.TemporaryDirectory() as h:
     view=NS(monitor=(0,0,1024,768))
     surface.launcher(view)
     assert view.launcher_window.get_visible()
+    header=view.launcher_window.get_child().get_children()[0]
+    reveal=next(child for child in header.get_children() if isinstance(child,Gtk.Revealer))
+    assert not reveal.get_reveal_child()
+    lens=next(child for child in header.get_children() if child.get_tooltip_text())
+    lens.clicked()
+    assert reveal.get_reveal_child()
+    reveal.get_child().set_text('test')
+    lens.clicked()
+    assert not reveal.get_reveal_child() and not reveal.get_child().get_text()
     surface.launcher(view)
     assert not view.launcher_window
     item=Mock()

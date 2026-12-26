@@ -2199,17 +2199,55 @@ def launcher(dock):
     w.set_name('evms-launch')
     w.set_default_size(width,height)
     w.move(a+(W-width)//2,b+(H-height)//2)
+    w.set_app_paintable(True)
+    screen=w.get_screen()
+    visual=screen.get_rgba_visual()
+    if visual:w.set_visual(visual)
     box=tool_box(w)
+    box.set_border_width(26)
+    # A single small sample keeps the frosted texture static while tiles animate.
+    try:
+        snap=Gdk.pixbuf_get_from_window(screen.get_root_window(),a+(W-width)//2,b+(H-height)//2,width,height)
+        frost=snap.scale_simple(max(1,width//32),max(1,height//32),GdkPixbuf.InterpType.BILINEAR) if snap else None
+    except (GLib.Error,RuntimeError):frost=None
+    cache={}
+    def backdrop(win,ctx):
+        size=win.get_allocated_width(),win.get_allocated_height()
+        if size not in cache:
+            cache.clear()
+            x,y=size
+            image=cache[size]=cairo.ImageSurface(cairo.FORMAT_ARGB32,x,y)
+            c=cairo.Context(image)
+            glass.outline(c,1,1,x-2,y-2,38)
+            c.save();c.clip_preserve()
+            if frost:
+                c.save()
+                c.scale(x/frost.get_width(),y/frost.get_height())
+                Gdk.cairo_set_source_pixbuf(c,frost,0,0)
+                c.get_source().set_extend(cairo.EXTEND_PAD)
+                c.paint();c.restore()
+            grad=cairo.LinearGradient(0,0,x*.28,y)
+            for p,r,g,blue,opacity in [(0,.25,.31,.43,.72),(.32,.08,.12,.20,.77),(.85,.055,.07,.13,.82),(1,.16,.19,.28,.8)]:
+                grad.add_color_stop_rgba(p,r,g,blue,opacity if frost else .96)
+            c.set_source(grad);c.paint();c.restore()
+            rim=cairo.LinearGradient(0,0,0,y)
+            for p,v in [(0,.78),(.3,.23),(.86,.14),(1,.47)]:rim.add_color_stop_rgba(p,1,1,1,v)
+            c.set_source(rim);c.set_line_width(1.5);c.stroke()
+        draw_shaped(win,ctx,cache[size],True,size)
+        return False
+    w.connect('draw',backdrop)
     css=Gtk.CssProvider()
     css.load_from_data(b"""
-    #evms-launch {background:#191f2d; border:1px solid #546076;}
-    #evms-launch entry {background:#2c3548; color:white; border:0; border-radius:17px; padding:7px 16px;}
-    #evms-launch button {background:none; color:white; border:0; border-radius:16px; box-shadow:none; padding:9px;}
-    #evms-launch flowbox button {background:#242d3e; margin:3px;}
-    #evms-launch flowbox button:hover, #evms-launch button:hover, #evms-launch button:focus {background:#394760;}
-    #evms-launch label {color:#f4f6fd;}
+    #evms-launch, #evms-launch viewport, #evms-launch scrolledwindow, #evms-launch flowbox, #evms-launch flowboxchild {background:transparent; border:none; box-shadow:none;}
+    #evms-launch flowboxchild {padding:4px;}
+    #evms-launch button {background:rgba(255,255,255,.09); color:white; border:1px solid rgba(255,255,255,.17); border-radius:20px; box-shadow:inset 0 1px rgba(255,255,255,.09); padding:7px; transition:all 160ms ease-out;}
+    #evms-launch flowbox button {background-image:linear-gradient(155deg,rgba(255,255,255,.10),rgba(255,255,255,.01)); border-radius:25px; padding:12px 4px 10px 4px;}
+    #evms-launch button:hover, #evms-launch button:focus {background-color:rgba(180,218,255,.26); border-color:rgba(232,246,255,.72); box-shadow:0 3px 6px rgba(6,12,30,.28);}
+    #evms-launch flowbox button:hover {padding-top:7px; padding-bottom:15px; border-radius:31px;}
+    #evms-launch flowbox button:active {padding-top:14px; padding-bottom:8px; background-color:rgba(122,193,255,.42);}
+    #evms-launch label {color:#f7faff; text-shadow:0 1px 2px rgba(0,0,0,.4);}
+    #evms-launch entry {background:transparent; color:white; box-shadow:none; border:none; padding:0; caret-color:white;}
     """)
-    screen=w.get_screen()
     Gtk.StyleContext.add_provider_for_screen(screen,css,710)
     def clean(*args):
         dock.launcher_window=None
@@ -2218,13 +2256,26 @@ def launcher(dock):
     top=Gtk.Box(spacing=16)
     heading=Gtk.Label()
     heading.set_markup('<span size="large" weight="bold">Programme</span>')
-    top.add(heading)
-    search=Gtk.SearchEntry(placeholder_text='Programme suchen')
-    top.pack_start(search,True,True,0)
-    top.add(tool_button('×',w.destroy))
+    top.pack_start(heading,False,False,8)
+    search=Gtk.Entry(width_chars=10,max_width_chars=18)
+    search.set_placeholder_text('Suchen')
+    reveal=Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_LEFT,transition_duration=175)
+    reveal.add(search)
+    lens=Gtk.Button.new_from_icon_name('system-search-symbolic',Gtk.IconSize.BUTTON)
+    lens.set_tooltip_text('Programme suchen · Strg+F')
+    def toggle_search(on):
+        reveal.set_reveal_child(on)
+        if on:search.grab_focus()
+        else:
+            search.set_text('')
+            lens.grab_focus()
+    lens.connect('clicked',lambda *_:toggle_search(not reveal.get_reveal_child()))
+    top.pack_end(tool_button('×',w.destroy),False,False,0)
+    top.pack_end(lens,False,False,0)
+    top.pack_end(reveal,False,False,0)
     box.pack_start(top,False,False,0)
     grid=Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE,homogeneous=True)
-    cols=max(2,min(7,(width-48)//128))
+    cols=max(2,min(7,(width-72)//130))
     grid.set_max_children_per_line(cols)
     grid.set_min_children_per_line(cols)
     grid.set_valign(Gtk.Align.START)
@@ -2263,13 +2314,36 @@ def launcher(dock):
         scroll.get_vadjustment().set_value(0)
     search.connect('changed',changed)
     search.connect('activate',first)
-    search.connect('stop-search',lambda *_:w.destroy())
-    w.connect('key-press-event',lambda _,e:(w.destroy() or True) if e.keyval==Gdk.KEY_Escape else False)
+    def keypress(_,e):
+        if e.keyval==Gdk.KEY_Escape:
+            if reveal.get_reveal_child():toggle_search(False)
+            else:w.destroy()
+            return True
+        if e.state & Gdk.ModifierType.CONTROL_MASK and e.keyval==Gdk.KEY_f:
+            toggle_search(True)
+            return True
+        if not reveal.get_reveal_child() and not e.state & (Gdk.ModifierType.CONTROL_MASK|Gdk.ModifierType.MOD1_MASK):
+            char=chr(Gdk.keyval_to_unicode(e.keyval))
+            if char.isprintable() and not char.isspace():
+                toggle_search(True)
+                search.set_text(char);search.set_position(-1)
+                return True
+        return False
+    w.connect('key-press-event',keypress)
     def watch():
         if dock.launcher_window is w:w.connect('focus-out-event',lambda *_:w.destroy())
         return False
     GLib.timeout_add(260,watch)
-    w.show_all();w.present();search.grab_focus()
+    animate=screen.is_composited() and Gtk.Settings.get_default().get_property('gtk-enable-animations')
+    if animate:w.set_opacity(.05)
+    w.show_all();w.present();lens.grab_focus()
+    if animate:
+        began=time.monotonic()
+        def fade(win,clock):
+            t=min(1,(time.monotonic()-began)/.19)
+            win.set_opacity(1-.95*(1-t)**3)
+            return t<1
+        w.add_tick_callback(fade)
 
 def covers_monitor(screen,monitor):
     a,b,w,h=monitor
