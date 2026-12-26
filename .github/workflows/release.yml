@@ -35,7 +35,13 @@ jobs:
           power_home="$(mktemp -d)"
           mkdir -p "$power_home/.config" "$power_home/.cache"
           HOME="$power_home" XDG_CONFIG_HOME="$power_home/.config" XDG_CACHE_HOME="$power_home/.cache" EVMS_POWER_TEST=1 dbus-run-session -- /usr/bin/python3 -IB tests/test_power.py
-          rm -rf "$power_home"
+          # xfconfd flushes its private settings after the session bus closes.
+          # Allow that teardown to complete before removing the temporary home.
+          for attempt in 1 2 3 4 5; do
+            if rm -rf "$power_home"; then break; fi
+            sleep 1
+          done
+          test ! -e "$power_home"
           /usr/bin/python3 -IB tests/test_software.py --signed-fixture
           /usr/bin/python3 -IB tests/test_system.py --signed-fixture
           dbus-run-session -- /usr/bin/python3 -IB tests/test_panel.py --live-bus
