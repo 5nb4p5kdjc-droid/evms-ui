@@ -562,7 +562,10 @@ with tempfile.TemporaryDirectory() as h:
     heading.set_text('Besprechung');important.set_active(True)
     parts[1].get_child().get_buffer().set_text('Erster Punkt')
     w.destroy()
-    note.pages.open(key)
+    assert (key,'★ Besprechung') in list(note.pages.rows())
+    row=next(b for b in note.view.get_children() if b.get_label()=='★ Besprechung')
+    row.clicked()
+    assert key in note.pages.windows
     assert note.pages.read(key)==dict(title='Besprechung',important=True,body='Erster Punkt')
     note.pages.windows[key].destroy()
     assert surface.read_note()==old_note
