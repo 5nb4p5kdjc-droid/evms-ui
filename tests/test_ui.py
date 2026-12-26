@@ -97,7 +97,7 @@ with tempfile.TemporaryDirectory() as h:
     assert island.open.x>.9
     bright,red=notch_pixels(island,data);assert bright>20 and red>20
     assert island.hit(*island.power_position())==0 and island.hit(40,island.height/2) is None
-    for i,(x,r) in enumerate(island.buttons(),1):assert island.hit(x,island.height/2)==i
+    for i,x,r in island.buttons():assert island.hit(x,island.height/2)==i
     helper=island.helper
     with patch.object(surface.time,'monotonic',return_value=100):
         helper.timer(5);assert helper.remaining()=='05:00'
@@ -144,7 +144,12 @@ with tempfile.TemporaryDirectory() as h:
     with patch.object(surface,'audio_snapshot',return_value=('pactl',[dict(id='alsa_output.test',label='Test-Lautsprecher',default=True,muted=False,volume=35)])),patch.object(Gtk.Dialog,'run',return_value=Gtk.ResponseType.CLOSE):
         center.audio_settings()
     with patch.object(Gtk,'MessageDialog') as d,patch.object(api['sp'],'Popen') as launch:
-        d.return_value.run.return_value=Gtk.ResponseType.CANCEL;api['quick_action'](None);launch.assert_not_called();d.return_value.run.return_value=Gtk.ResponseType.YES;api['quick_action'](None);launch.assert_called_once_with(['xfce4-session-logout','--halt'])
+        d.return_value.run.return_value=Gtk.ResponseType.CANCEL;api['quick_action'](None);launch.assert_not_called();d.return_value.run.return_value=Gtk.ResponseType.YES
+        with patch.object(surface.GLib,'timeout_add') as schedule:
+            api['quick_action'](None)
+            launch.assert_not_called()
+            schedule.call_args.args[1]()
+            launch.assert_called_once_with(['xfce4-session-logout','--halt'])
     window.hide();center.hide();print('PASS: real GTK Office center, shortcut creation, note migration, hierarchy, persistent formatting, undo/redo, checklist, attachments, backup import, HTML export, notch confirmation')
 
     assert surface.selection((500,-4),(-2,300),400,240)==(0,0,400,240)
@@ -224,7 +229,7 @@ with tempfile.TemporaryDirectory() as h:
         dock.screen.get_windows.return_value=tabs[:1]
         dock.press_at=(0,0);dock.activate.reset_mock()
         surface.Dock.release(dock,None,event)
-        dock.activate.assert_called_once_with(tabs[0],select=True)
+        dock.activate.assert_called_once_with(tabs[0])
         firefox.launch.assert_not_called()
     with patch.object(surface.GLib,'get_user_data_dir',return_value=str(Path(h)/'isolated')):
         surface.snip_launcher()
@@ -453,7 +458,7 @@ with tempfile.TemporaryDirectory() as h:
     dock.screen.get_windows.return_value=browsers[:1]
     dock.press_at=(0,0);dock.activate.reset_mock()
     surface.Dock.release(dock,None,event)
-    dock.activate.assert_called_once_with(browsers[0],select=True)
+    dock.activate.assert_called_once_with(browsers[0])
     chrome.launch.assert_not_called()
     dock.screen.get_windows.return_value=[]
     for _ in range(2):
@@ -490,7 +495,7 @@ with tempfile.TemporaryDirectory() as h:
     dock.screen.get_windows.return_value=[editor]
     with patch.object(surface,'office_launch') as launch:
         surface.Dock.release(dock,None,event)
-        dock.activate.assert_called_once_with(editor,select=True)
+        dock.activate.assert_called_once_with(editor)
         launch.assert_not_called()
     editor.get_class_group_name.return_value='Google-chrome'
     assert surface.task_key(editor)=='chrome'
@@ -548,3 +553,72 @@ with tempfile.TemporaryDirectory() as h:
     surface.browser_frames()
     assert json.loads(prefs.read_text())['browser']['custom_chrome_frame']
     print('PASS: native title preference migration, locked profiles, manual override')
+    note=surface.Tile('note',api['paint'])
+    old_note=surface.read_note()
+    note.pages.create()
+    key,w=next(iter(note.pages.windows.items()))
+    parts=w.get_child().get_children()
+    heading,important=parts[0].get_children()
+    heading.set_text('Besprechung');important.set_active(True)
+    parts[1].get_child().get_buffer().set_text('Erster Punkt')
+    w.destroy()
+    note.pages.open(key)
+    assert note.pages.read(key)==dict(title='Besprechung',important=True,body='Erster Punkt')
+    note.pages.windows[key].destroy()
+    assert surface.read_note()==old_note
+    note.win.destroy()
+    timer=surface.ClockTools(tile)
+    timer.show()
+    with patch.object(surface.time,'monotonic',return_value=10):timer.toggle()
+    with patch.object(surface.time,'monotonic',return_value=12.5):timer.toggle()
+    assert timer.elapsed==2.5
+    timer.reset();timer.win.destroy()
+    assert timer.elapsed==0 and timer.win is None
+    island.helper.detected(False)
+    assert [i for i,*_ in island.buttons()]==[5,6]
+    island.helper.detected(True)
+    assert [i for i,*_ in island.buttons()]==[2,3,4,5,6]
+    view=NS(monitor=(0,0,1024,768))
+    surface.launcher(view)
+    assert view.launcher_window.get_visible()
+    surface.launcher(view)
+    assert not view.launcher_window
+    item=Mock()
+    item.is_minimized.return_value=False
+    item.is_active.return_value=True
+    surface.Dock.activate(dock,item)
+    item.minimize.assert_called_once()
+    item.is_minimized.return_value=True
+    surface.Dock.activate(dock,item)
+    item.unminimize.assert_called_once()
+    item.activate.assert_called_once()
+    screen=Mock()
+    screen.get_windows.return_value=screen.get_windows_stacked.return_value=[item]
+    d=NS(screen=screen,monitor=(0,0,1024,768),picker=None,show_desktop=Mock(return_value=[item]))
+    corner=surface.DesktopCorner(d)
+    corner.update(True)
+    item.unminimize.reset_mock()
+    corner.peek();corner.leave()
+    item.unminimize.assert_called_once()
+    item.unminimize.reset_mock()
+    corner.peek()
+    e=NS(button=1,type=surface.Gdk.EventType.BUTTON_PRESS,x=4,y=4)
+    corner.press(None,e);corner.release(None,e);corner.leave()
+    item.unminimize.assert_not_called()
+    corner.win.destroy()
+    item.get_geometry.return_value=(1024,0,1200,900)
+    item.is_minimized.return_value=False
+    item.is_maximized.return_value=True
+    assert not surface.covers_monitor(screen,d.monitor)
+    assert surface.covers_monitor(screen,item.get_geometry())
+    assert surface.split_bounds((1024,0,1200,900),2)==(1824,0,400,900)
+    assert surface.split_bounds((1024,0,1200,900),1)==(1024,0,600,900)
+    with patch.object(surface.GLib,'timeout_add'):
+        snap=surface.Snap(d,NS(WindowMoveResizeMask=int,WindowGravity=NS(STATIC=10)))
+    d.win=NS(get_scale_factor=lambda:1)
+    item.is_fullscreen.return_value=item.is_maximized.return_value=False
+    snap.place(item,d.monitor,1)
+    item.set_geometry.assert_called_once_with(10,15,0,0,512,768)
+    snap.place(item,d.monitor,0)
+    item.maximize.assert_called_once()
+    print('PASS: quick pages, stopwatch, conditional media, launcher, toggle, desktop peek, monitor split')

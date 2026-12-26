@@ -123,7 +123,8 @@ def card(c,key,w,h,day,usage,note):
             color(c,clr)
             c.fill()
     else:
-        text(c,'Notiz',22,33,16,(1,.85,.48,1),True)
+        text(c,'Notizen',22,33,16,(1,.85,.48,1),True)
+        text(c,'Öffnen  ↗',w-82,32,13,(1,.85,.48,1))
 
 EVENTS=P/'termine.json'
 def events():
@@ -239,6 +240,167 @@ def clock_layout(data,d,rs):
 def photo_clock():
     commit(dialHeight=0,dialOpacity=94,dialInk='#fffaf7',flip=True,seconds=False,showDate=False,pos_clock=None,place_clock=None)
 
+def tool_button(label,callback):
+    button=Gtk.Button(label=label)
+    button.connect('clicked',lambda *_:callback())
+    return button
+
+def tool_box(w):
+    box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=10)
+    box.set_border_width(18)
+    w.add(box)
+    return box
+
+class QuickPages:
+    """The first page shares the original widget buffer, others are independent."""
+    def __init__(self,tile):
+        self.tile=tile
+        self.folder=P/'quick-pages'
+        self.windows={}
+        self.switch=Gtk.ComboBoxText()
+        self.switch.set_hexpand(True)
+        self.switch.set_size_request(95,-1)
+        self.line=Gtk.Box(spacing=4)
+        self.line.pack_start(self.switch,True,True,0)
+        self.line.add(tool_button('↗',lambda:self.open(self.switch.get_active_id())))
+        self.line.add(tool_button('＋',self.create))
+        tile.box.pack_start(self.line,False,False,0)
+        self.reload('first')
+        self.switch.connect('changed',self.choose)
+    def reload(self,selected):
+        self.loading=True
+        self.switch.remove_all()
+        rows=[]
+        for key in ['first']+[f.stem for f in sorted(self.folder.glob('*.json'),reverse=True)]:
+            try:page=self.read(key)
+            except (OSError,ValueError):continue
+            rows.append((key,page))
+        for key,page in sorted(rows,key=lambda pair:not pair[1]['important']):
+            self.switch.append(key,('★ ' if page['important'] else '')+(page['title'] or 'Ohne Titel')[:20])
+        self.switch.set_active_id(selected)
+        self.loading=False
+    def read(self,key):
+        page={'title':'Schnellnotiz','important':False,'body':''}
+        path=self.folder/(key+'.json')
+        if key!='first' or path.exists():page=json.loads(path.read_text())
+        if not isinstance(page,dict) or not all(isinstance(page.get(k),str) for k in ('title','body')) or type(page.get('important'))!=bool:
+            raise ValueError('Notizformat')
+        return page
+    def choose(self,*args):
+        if self.loading:return
+        key=self.switch.get_active_id()
+        self.reload('first')
+        if key:self.open(key)
+    def create(self):
+        key=str(time.time_ns())
+        glass.write(self.folder/(key+'.json'),json.dumps(dict(title='',important=False,body='')))
+        self.reload('first')
+        self.open(key)
+    def open(self,key):
+        if not key:return
+        if key in self.windows:
+            self.windows[key].present()
+            return
+        page=self.read(key)
+        w=self.windows[key]=Gtk.Window(title=page['title'] or 'Neue Notiz')
+        w.set_default_size(485,370)
+        w.set_position(Gtk.WindowPosition.CENTER)
+        box=tool_box(w)
+        line=Gtk.Box(spacing=8)
+        title=Gtk.Entry(placeholder_text='Überschrift',text=page['title'])
+        pin=Gtk.ToggleButton(label='★ Wichtig')
+        pin.set_active(page['important'])
+        line.pack_start(title,True,True,0);line.add(pin)
+        box.pack_start(line,False,False,0)
+        body=Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        body.set_pixels_below_lines(4)
+        if key=='first':body.set_buffer(self.tile.buf)
+        else:body.get_buffer().set_text(page['body'])
+        sw=Gtk.ScrolledWindow()
+        sw.add(body);box.pack_start(sw,True,True,0)
+        status=Gtk.Label(xalign=0)
+        box.pack_end(status,False,False,0)
+        def save(*args):
+            buf=body.get_buffer()
+            label=title.get_text()
+            info=dict(title=label,important=pin.get_active(),body='' if key=='first' else buf.get_text(*buf.get_bounds(),True))
+            try:
+                glass.write(self.folder/(key+'.json'),json.dumps(info,ensure_ascii=False))
+                if key=='first' and getattr(self.tile,'error',False):raise OSError()
+            except OSError:
+                status.set_text('Speichern fehlgeschlagen · Bitte Text sichern')
+                return True
+            status.set_text('Lokal gespeichert')
+            w.set_title(label or 'Neue Notiz')
+            if info['title']!=page['title'] or info['important']!=page['important']:self.reload('first')
+            page.update(info)
+            return False
+        title.connect('changed',save);pin.connect('toggled',save)
+        if key!='first':body.get_buffer().connect('changed',save)
+        w.connect('delete-event',save)
+        w.connect('destroy',lambda *_:self.windows.pop(key,None))
+        w.show_all();w.present()
+        (body if page['title'] else title).grab_focus()
+
+class ClockTools:
+    def __init__(self,tile):
+        self.tile=tile
+        self.elapsed=0.
+        self.started=None
+        self.win=None
+    def show(self):
+        if self.win:
+            self.win.present()
+            return
+        w=self.win=Gtk.Window(title='Uhr · Stoppuhr')
+        w.set_position(Gtk.WindowPosition.MOUSE)
+        w.set_default_size(330,-1)
+        w.connect('destroy',self.closed)
+        box=tool_box(w)
+        self.face=Gtk.Label()
+        box.add(self.face)
+        row=Gtk.Box(spacing=8,homogeneous=True)
+        self.go=tool_button('Pause' if self.started is not None else 'Start',self.toggle)
+        row.add(self.go)
+        row.add(tool_button('Zurücksetzen',self.reset))
+        box.add(row)
+        if hasattr(self.tile,'helper'):
+            row=Gtk.Box(spacing=8)
+            mins=Gtk.SpinButton.new_with_range(1,180,1);mins.set_value(5)
+            row.add(mins)
+            row.add(tool_button('Min. starten',lambda:self.tile.helper.timer(mins.get_value_as_int())))
+            row.add(tool_button('Stopp',lambda:self.tile.helper.timer(0)))
+            box.add(row)
+        box.add(Gtk.Label(label='Größe der Desktop-Uhr',xalign=0))
+        slider=Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL,48,520,1)
+        slider.set_value(load().get('dialHeight') or self.tile.win.get_size()[1]/1.06)
+        slider.connect('button-release-event',lambda *_:commit(dialHeight=round(slider.get_value())))
+        slider.connect('key-release-event',lambda *_:commit(dialHeight=round(slider.get_value())))
+        box.add(slider)
+        box.add(tool_button('Automatische Größe',lambda:commit(dialHeight=0)))
+        self.tick()
+        self.source=GLib.timeout_add(100,self.tick)
+        w.show_all()
+    def closed(self,*args):
+        self.win=None
+        GLib.source_remove(self.source)
+    def toggle(self):
+        if self.started is None:self.started=time.monotonic()
+        else:
+            self.elapsed+=time.monotonic()-self.started
+            self.started=None
+        self.go.set_label('Pause' if self.started is not None else 'Weiter')
+        self.tick()
+    def reset(self):
+        self.elapsed=0.;self.started=None
+        self.go.set_label('Start');self.tick()
+    def tick(self):
+        t=self.elapsed+(time.monotonic()-self.started if self.started is not None else 0)
+        m,s=divmod(int(t*10),600)
+        remaining=self.tile.helper.remaining() if hasattr(self.tile,'helper') else ''
+        self.face.set_markup(f'<span font="Monospace 26">{m:02}:{s//10:02},{s%10}</span>'+('\nTimer   '+remaining if remaining else ''))
+        return True
+
 class Tile:
     def __init__(self,key,paint):
         self.key=key
@@ -256,6 +418,7 @@ class Tile:
         w.connect('button-release-event',self.drop)
         self.day=datetime.date.today()
         self.editing=False
+        if key=='clock':self.tools=ClockTools(self)
         if key in ('note','calendar'):
             w.set_accept_focus(True)
             self.box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=4)
@@ -274,6 +437,7 @@ class Tile:
                 self.saved=read_note()
                 self.buf.set_text(self.saved)
                 self.buf.connect('changed',self.write_note)
+                self.pages=QuickPages(self)
                 self.scroll(self.view)
             else:
                 self.box.set_no_show_all(True)
@@ -358,6 +522,8 @@ class Tile:
             if self.key=='clock':items.insert(0,('Bahnhofsuhr wie auf dem Foto',photo_clock))
             popup(e,items)
         elif e.button==1 and e.type==Gdk.EventType.BUTTON_PRESS:
+            if self.key=='note' and e.y<40 and e.x>w.get_allocated_width()-90:
+                self.pages.open('first');return True
             if self.key=='note' and e.y>=40:
                 self.view.grab_focus();return False
             if self.key=='calendar':
@@ -373,6 +539,7 @@ class Tile:
                         weeks=calendar.Calendar().monthdayscalendar(self.day.year,self.day.month)
                         if 0<=i<7 and 0<=j<len(weeks) and weeks[j][i]:self.agenda(self.day.replace(day=weeks[j][i]))
                     return False
+            self.origin=(e.x_root,e.y_root)
             self.drag=(int(e.x),int(e.y))
         return True
     def move(self,w,e):
@@ -381,6 +548,11 @@ class Tile:
         return True
     def drop(self,w,e):
         if self.drag is not None and e.button==1:
+            if self.key=='clock' and math.hypot(e.x_root-self.origin[0],e.y_root-self.origin[1])<5:
+                self.drag=None
+                w.target=None
+                self.tools.show()
+                return True
             xy=bound(int(e.x_root)-self.drag[0],int(e.y_root)-self.drag[1],*w.get_size(),rects())
             self.drag=None
             commit(**{'pos_'+self.key:list(xy),'place_'+self.key:None})
@@ -398,7 +570,7 @@ class Tile:
             self.buf.set_text(note)
         if k=='clock':self.data,wh=clock_layout(data,d,rs)
         else:wh={
-            'calendar':(242,211),'storage':(242,118),'note':(242,165)}[k]
+            'calendar':(242,211),'storage':(242,118),'note':(298,207)}[k]
         if self.drag is None:
             xy=position(k,d,*wh,rs,data.get('clockTop',88))
             put(self.win,*xy,*wh)
@@ -1945,6 +2117,204 @@ class WindowKeys:
         elif key=='close':task.close(e.time)
         return True
 
+def launcher(dock):
+    old=getattr(dock,'launcher_window',None)
+    if old:
+        old.destroy()
+        return
+    a,b,W,H=dock.monitor
+    width,height=min(W-56,990),min(H-138,680)
+    w=dock.launcher_window=Gtk.Window(title='EVMS · Programme')
+    w.set_decorated(False)
+    w.set_keep_above(True)
+    w.set_skip_taskbar_hint(True)
+    w.set_name('evms-launch')
+    w.set_default_size(width,height)
+    w.move(a+(W-width)//2,b+(H-height)//2)
+    box=tool_box(w)
+    css=Gtk.CssProvider()
+    css.load_from_data(b"""
+    #evms-launch {background:#191f2d; border:1px solid #546076;}
+    #evms-launch entry {background:#2c3548; color:white; border:0; border-radius:17px; padding:7px 16px;}
+    #evms-launch button {background:none; color:white; border:0; border-radius:16px; box-shadow:none; padding:9px;}
+    #evms-launch flowbox button {background:#242d3e; margin:3px;}
+    #evms-launch flowbox button:hover, #evms-launch button:hover, #evms-launch button:focus {background:#394760;}
+    #evms-launch label {color:#f4f6fd;}
+    """)
+    screen=w.get_screen()
+    Gtk.StyleContext.add_provider_for_screen(screen,css,710)
+    def clean(*args):
+        dock.launcher_window=None
+        Gtk.StyleContext.remove_provider_for_screen(screen,css)
+    w.connect('destroy',clean)
+    top=Gtk.Box(spacing=16)
+    heading=Gtk.Label()
+    heading.set_markup('<span size="large" weight="bold">Programme</span>')
+    top.add(heading)
+    search=Gtk.SearchEntry(placeholder_text='Programme suchen')
+    top.pack_start(search,True,True,0)
+    top.add(tool_button('×',w.destroy))
+    box.pack_start(top,False,False,0)
+    grid=Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE,homogeneous=True)
+    cols=max(2,min(7,(width-48)//128))
+    grid.set_max_children_per_line(cols)
+    grid.set_min_children_per_line(cols)
+    grid.set_valign(Gtk.Align.START)
+    grid.set_filter_func(lambda row:search.get_text().strip().casefold() in row.get_child().terms)
+    scroll=Gtk.ScrolledWindow()
+    scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
+    scroll.add(grid)
+    box.pack_start(scroll,True,True,0)
+    def start(app):
+        w.destroy()
+        try:app.launch([],None)
+        except GLib.Error as err:dock.pin_error(err)
+    apps=sorted((app for app in Gio.AppInfo.get_all() if app.should_show()),key=lambda app:app.get_display_name().casefold())
+    for app in apps:
+        name=app.get_display_name()
+        btn=Gtk.Button()
+        btn.terms=(name+' '+(app.get_executable() or '')).casefold()
+        btn.set_tooltip_text(name)
+        tile=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=9)
+        img=Gtk.Image.new_from_gicon(app.get_icon() or Gio.ThemedIcon.new('application-x-executable'),Gtk.IconSize.DIALOG)
+        img.set_pixel_size(54)
+        tile.add(img)
+        caption=Gtk.Label(label=name,max_width_chars=12)
+        caption.set_line_wrap(True);caption.set_lines(2);caption.set_ellipsize(3);caption.set_justify(Gtk.Justification.CENTER)
+        tile.add(caption)
+        btn.add(tile)
+        btn.connect('clicked',lambda _,item=app:start(item))
+        grid.add(btn)
+    def first(*args):
+        for row in grid.get_children():
+            if row.get_child_visible():
+                row.get_child().clicked()
+                break
+    def changed(*args):
+        grid.invalidate_filter()
+        scroll.get_vadjustment().set_value(0)
+    search.connect('changed',changed)
+    search.connect('activate',first)
+    search.connect('stop-search',lambda *_:w.destroy())
+    w.connect('key-press-event',lambda _,e:(w.destroy() or True) if e.keyval==Gdk.KEY_Escape else False)
+    def watch():
+        if dock.launcher_window is w:w.connect('focus-out-event',lambda *_:w.destroy())
+        return False
+    GLib.timeout_add(260,watch)
+    w.show_all();w.present();search.grab_focus()
+
+def covers_monitor(screen,monitor):
+    a,b,w,h=monitor
+    workspace=screen.get_active_workspace()
+    if not workspace:return False
+    for task in reversed(screen.get_windows_stacked()):
+        if task.is_minimized() or not task.is_visible_on_workspace(workspace):continue
+        if not (task.is_maximized() or task.is_fullscreen()):continue
+        x,y,W,H=task.get_geometry()
+        if x<=a+w//2<x+W and y<=b+h//2<y+H:return True
+    return False
+
+def split_bounds(rect,slot):
+    x,y,w,h=rect
+    if slot==0:return rect
+    size=w//(2 if slot==1 else 3)
+    return (x if slot==1 else x+w-size,y,size,h)
+
+class Snap:
+    """Track actual frame motion during a primary-button drag, never just a tab or text selection."""
+    def __init__(self,dock,api):
+        self.dock,self.api=dock,api
+        self.last=self.drag=self.preview=self.slot=None
+        GLib.timeout_add(65,self.poll)
+    def close(self):
+        if self.preview:self.preview.destroy()
+        self.preview=self.drag=self.slot=None
+    def place(self,task,rect,slot):
+        if task not in self.dock.screen.get_windows() or task.is_fullscreen() or task.is_minimized():return False
+        if slot==0:
+            task.maximize()
+            return False
+        if task.is_maximized():
+            task.unmaximize()
+            GLib.timeout_add(160,self.resize,task,rect,slot)
+        else:self.resize(task,rect,slot)
+        return False
+    def resize(self,task,rect,slot):
+        if task in self.dock.screen.get_windows() and not task.is_fullscreen() and not task.is_minimized():
+            m=self.api.WindowMoveResizeMask
+            scale=self.dock.win.get_scale_factor()
+            task.set_geometry(self.api.WindowGravity.STATIC,m(15),
+                              *(n*scale for n in split_bounds(rect,slot)))
+        return False
+    def show(self,rect):
+        a,b,W,H=rect
+        self.rect=rect
+        w=self.preview=newwin(True,overlay=True)
+        w.set_title('EVMS · Fenster anordnen')
+        shot=Gdk.pixbuf_get_from_window(Gdk.get_default_root_window(),a,b,W,H)
+        blur=shot.scale_simple(max(1,W//22),max(1,H//22),GdkPixbuf.InterpType.BILINEAR) if shot else None
+        def draw(win,c):
+            if blur:
+                c.save()
+                c.scale(W/blur.get_width(),H/blur.get_height())
+                Gdk.cairo_set_source_pixbuf(c,blur,0,0);c.paint();c.restore()
+            c.set_source_rgba(.04,.07,.14,.53);c.paint()
+            unit=min(146,(W-28)//3)
+            for i,title in enumerate(('Maximieren','½ links','⅓ rechts')):
+                x=(W-unit*3)/2+i*unit
+                glass.outline(c,x+4,62,unit-8,100,17)
+                c.set_source_rgba(*((.16,.45,.87,.96) if i==self.slot else (.09,.13,.21,.97)));c.fill()
+                rx=x+unit/2-27
+                c.rectangle(rx,81,54,34);c.set_source_rgba(1,1,1,.85);c.set_line_width(1.5);c.stroke()
+                c.rectangle(*split_bounds((rx+3,84,48,28),i));c.fill()
+                text(c,title,x+unit/2,143,14,bold=True,center=True)
+            text(c,'Zum Anordnen loslassen · Zum Abbrechen nach unten ziehen',W/2,196,14,center=True)
+            return True
+        w.connect('draw',draw)
+        put(w,a,b,W,H)
+        w.get_window().input_shape_combine_region(cairo.Region(),0,0)
+    def poll(self):
+        screen=self.dock.screen
+        task=screen.get_active_window()
+        if self.dock.picker or Snip.current or not task or task.is_fullscreen() or task.is_minimized() or task.get_window_type()!=self.api.WindowType.NORMAL:
+            self.last=None
+            self.close()
+            return True
+        root=Gdk.get_default_root_window()
+        _,x,y,state=root.get_device_position(root.get_display().get_default_seat().get_pointer())
+        now=(task,tuple(task.get_geometry()),x,y)
+        prev,self.last=self.last,now
+        if not state&Gdk.ModifierType.BUTTON1_MASK:
+            if self.preview and task==self.drag and self.slot is not None:
+                GLib.timeout_add(120,self.place,task,self.rect,self.slot)
+            self.close()
+            return True
+        if not prev or prev[0]!=task:
+            self.close()
+            return True
+        scale=self.dock.win.get_scale_factor()
+        if not self.drag:
+            _,(a,b,w,h),px,py=prev
+            if (not a<=px*scale<a+w or not b-8*scale<=py*scale<=b+72*scale or
+                    now[1][:2]==(a,b) or (px,py)==(x,y) or
+                    (now[1][2:]!=(w,h) and abs(y*scale-now[1][1])>72*scale)):return True
+            self.drag=task
+        rect=next((r for r in rects() if r[0]<=x<r[0]+r[2] and r[1]<=y<r[1]+r[3]),None)
+        if not rect or (self.preview and (rect!=self.rect or y-rect[1]>180)):
+            self.close()
+            return True
+        if not self.preview and y-rect[1]<=12:
+            try:self.show(rect)
+            except Exception:
+                self.close();traceback.print_exc()
+                return True
+        if self.preview:
+            unit=min(146,(rect[2]-28)//3)
+            i=int((x-rect[0]-rect[2]/2+unit*1.5)//unit)
+            slot=i if 0<=i<=2 else None
+            if slot!=self.slot:self.slot=slot;self.preview.queue_draw()
+        return True
+
 class DesktopCorner:
     # Minimize ordinary task windows on this workspace. EVMS desktop widgets
     # stay mapped. Never send a close request or touch another workspace.
@@ -1952,13 +2322,39 @@ class DesktopCorner:
         self.dock=dock
         self.pressed=False
         self.cooldown=0
+        self.waiting=None
+        self.preview=[]
         self.win=w=newwin(True,overlay=True)
         w.set_title('EVMS · Schreibtisch anzeigen')
         w.connect('draw',lambda _,c:(fresh(c),True)[1])
         w.connect('button-press-event',self.press)
         w.connect('button-release-event',self.release)
+        w.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK)
+        w.connect('enter-notify-event',self.enter)
+        w.connect('leave-notify-event',self.leave)
+    def enter(self,w,e):
+        if not self.waiting and not self.preview and not e.state&Gdk.ModifierType.BUTTON1_MASK:
+            self.waiting=GLib.timeout_add(330,self.peek)
+        return True
+    def peek(self):
+        self.waiting=None
+        if not self.pressed and self.win.get_visible() and not Snip.current:
+            self.preview=self.dock.show_desktop()
+        return False
+    def leave(self,*args):
+        if self.waiting:
+            GLib.source_remove(self.waiting);self.waiting=None
+        old,self.preview=self.preview,[]
+        if old:
+            screen=self.dock.screen
+            live=screen.get_windows()
+            for task in reversed(old):
+                if task in live and task.is_on_workspace(screen.get_active_workspace()) and task.is_minimized():
+                    task.unminimize(Gtk.get_current_event_time())
+        return True
     def update(self,enabled):
         if not enabled or self.dock.picker or Snip.current:
+            self.leave()
             self.win.hide()
             self.pressed=False
             return
@@ -1971,7 +2367,8 @@ class DesktopCorner:
         pressed,self.pressed=self.pressed,False
         if pressed and e.button==1 and 0<=e.x<14 and 0<=e.y<14:
             self.cooldown=time.monotonic()+.45
-            self.dock.show_desktop()
+            if self.preview:self.preview=[]
+            else:self.dock.show_desktop()
         return True
 
 
@@ -1993,6 +2390,7 @@ class Dock:
         self.targets={}
         self.picker=None
         self.corner=DesktopCorner(self)
+        self.snap=Snap(self,Wnck)
         self.opening_until={}
         self.tide=Tide()
         self.since=0.
@@ -2103,6 +2501,14 @@ class Dock:
             self.shape=None
             return
         self.native_requested=False
+        if not self.corner.preview and covers_monitor(self.screen,r):
+            if not self.running:
+                panel_cmd(False)
+                self.running=True
+            self.win.hide()
+            self.press_at=self.held=self.hovered=None
+            self.shape=self.visual=None
+            return
         a,b,W,H=r
         design=dockdesign()
         self.gap=design.get('gap',16)
@@ -2117,7 +2523,7 @@ class Dock:
         for key in self.ids:
             if key not in self.pins:self.pins[key]=app_item(key)
         self.ids=unique_pins(self.ids,self.pins)
-        tasks=[x for x in self.screen.get_windows() if not x.is_skip_tasklist() and x.get_pid()!=os.getpid()]
+        tasks=[x for x in self.screen.get_windows() if not x.is_skip_tasklist()]
         self.tasks=tasks
         n=max(1,int(W/42)-len(self.ids)-3)
         self.items,self.targets=dock_groups(self.ids,self.pins,tasks,n)
@@ -2215,11 +2621,14 @@ class Dock:
         if self.press_at is None:self.hovered=None
         self.animate()
     def show_desktop(self):
+        hidden=[]
         workspace=self.screen.get_active_workspace()
         for task in list(self.screen.get_windows_stacked())[::-1]:
-            if task.is_skip_tasklist() or task.is_minimized() or task.get_pid()==os.getpid():continue
+            if task.is_skip_tasklist() or task.is_minimized():continue
             if workspace and not task.is_on_workspace(workspace):continue
             task.minimize()
+            hidden.append(task)
+        return hidden
     def choose_windows(self,windows):
         if self.picker:return False
         live=self.screen.get_windows()
@@ -2232,7 +2641,7 @@ class Dock:
         return False
     def activate(self,task,select=False):
         tm=Gtk.get_current_event_time()
-        if not select and task.is_active():task.minimize()
+        if not select and task.is_active() and not task.is_minimized():task.minimize()
         else:
             ws=task.get_workspace()
             if ws and ws!=self.screen.get_active_workspace():ws.activate(tm)
@@ -2240,7 +2649,7 @@ class Dock:
             task.activate(tm)
     def press(self,w,e):
         if e.button==3:
-            actions=[('Schreibtisch anzeigen',self.show_desktop),('EVMS-Schere · Bildschirmausschnitt',lambda:GLib.timeout_add(260,snip)),('EVMS-Zentrale',settings),('Alle Anwendungen',lambda:sp.Popen(['xfce4-appfinder'])),('EVMS Office',office_menu)]
+            actions=[('Schreibtisch anzeigen',self.show_desktop),('EVMS-Schere · Bildschirmausschnitt',lambda:GLib.timeout_add(260,snip)),('EVMS-Zentrale',settings),('Alle Anwendungen',lambda:launcher(self)),('EVMS Office',office_menu)]
             index=self.hit(e.x)
             actions.insert(0,('App hinzufügen …',lambda:self.add_app(len(self.ids))))
             if index is not None and index<len(self.ids):
@@ -2283,7 +2692,7 @@ class Dock:
                     return True
                 windows=self.targets.get(self.ids[i],[]) if i<len(self.ids) else item
                 self.screen.force_update()
-                live=[x for x in self.screen.get_windows() if not x.is_skip_tasklist() and x.get_pid()!=os.getpid()]
+                live=[x for x in self.screen.get_windows() if not x.is_skip_tasklist()]
                 browser=pin_key(pin,self.items[i][0],item) if i<len(self.ids) else ''
                 if i<len(self.ids) and pin in OFFICE_KEYS:
                     windows=[x for x in live if task_key(x)=='office-'+OFFICE_KEYS[pin]]
@@ -2296,13 +2705,13 @@ class Dock:
                 else:windows=[x for x in windows if x in live]
                 if len(windows)>1:
                     GLib.idle_add(self.choose_windows,windows)
-                elif windows:self.activate(windows[0],select=True)
+                elif windows:self.activate(windows[0])
                 elif i>=len(self.ids):return True
                 elif browser in BROWSERS and item:
                     if time.monotonic()>=self.opening_until.get(browser,0):
                         item.launch([],None)
                         self.opening_until[browser]=time.monotonic()+5
-                elif self.ids[i]=='start':sp.Popen(['xfce4-appfinder'])
+                elif self.ids[i]=='start':launcher(self)
                 elif item:item.launch([],None)
                 else:raise ValueError('Diese Anwendung fehlt auf dem Rechner.')
             except (OSError,ValueError,GLib.Error) as err:
@@ -2515,12 +2924,13 @@ def snip_shortcut():
     return 'Super + Umschalt + S wurde in Xfce eingetragen.'
 
 
+GOODBYES=('Tschau!', 'Bis zum nächsten Mal!', 'Starkes Projekt!', 'Feierabend!', 'Bis bald, Julius!')
 def page(center):
     center.page('Widgets')
     d=load()
     center.note('Klicken und ziehen zum Verschieben. Zum Schreiben direkt in die Notiz klicken. Die Positionen bleiben lokal gespeichert.')
     boxes={}
-    for k,name in [('dock','Schwebendes Dock mit Zoom (ohne Platzreservierung)'),('closeCorner','Schreibtisch anzeigen · Klick ganz unten rechts'),('calendar','Kalender'),('storage','Speicherplatz'),('note','Notizzettel')]:
+    for k,name in [('dock','Schwebendes Dock mit Zoom (ohne Platzreservierung)'),('closeCorner','Unten rechts · Vorschau bei Hover, Klick zum Behalten'),('calendar','Kalender'),('storage','Speicherplatz'),('note','Notizzettel')]:
         box=Gtk.CheckButton(label=name)
         box.set_active(enabled(d,k))
         boxes[k]=box
@@ -2562,8 +2972,17 @@ def page(center):
         delay.append(str(minutes_delay),('Augen bleiben wach' if not minutes_delay else 'Einschlafen nach '+str(minutes_delay//60)+' Min. Ruhe'))
     delay.set_active_id(str(d.get('sleep',120)))
     center.box.add(delay)
+    center.note('Abschied beim Ausschalten über die Notch')
+    farewell=Gtk.ComboBoxText.new_with_entry()
+    farewell.append_text('Zufällig')
+    for greeting in GOODBYES:farewell.append_text(greeting)
+    farewell.get_child().set_max_length(48)
+    farewell.get_child().set_text(d.get('farewell') or 'Zufällig')
+    center.box.add(farewell)
     def apply():
         options={k:box.get_active() for k,box in boxes.items()}
+        choice=farewell.get_child().get_text().strip()
+        options['farewell']='' if choice=='Zufällig' else choice
         if side.get_active_id()!=load().get('side','main'):options.update({'pos_'+k:None for k in NAMES})
         rgb=ink.get_rgba()
         color='#'+''.join(f'{round(x*255):02x}' for x in (rgb.red,rgb.green,rgb.blue))

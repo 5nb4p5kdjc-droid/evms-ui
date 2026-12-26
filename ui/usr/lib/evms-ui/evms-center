@@ -192,6 +192,34 @@ def paint(c,w,h,t,data,hover,idle,clock=False):
     state.advance(t,data,idle)
     state.render(c,w,h,data)
 
+def farewell():
+    from gi.repository import GLib
+    import random
+    choice=surface.load().get('farewell','')
+    if not isinstance(choice,str) or not choice.strip():choice=random.choice(surface.GOODBYES)
+    colors=['#718bff','#9473fb','#c566ce','#ff638e','#fa8972','#f8b555','#65d4bc','#59b8f5']
+    windows=[]
+    for a,b,width,height in surface.rects():
+        window=Gtk.Window(type=Gtk.WindowType.POPUP)
+        window.set_accept_focus(False)
+        window.set_keep_above(True)
+        window.set_name('bye')
+        css=Gtk.CssProvider()
+        css.load_from_data(b'#bye { background: #101117; }')
+        window.get_style_context().add_provider(css,800)
+        line=Gtk.Label()
+        line.set_markup('<span font="Sans Bold Italic '+str(max(14,min(72,int(width/(1.3*len(choice))))))+'">'+''.join(
+            '<span foreground="'+colors[i*len(colors)//len(choice)]+'">'+GLib.markup_escape_text(ch)+'</span>'
+            for i,ch in enumerate(choice))+'</span>')
+        window.add(line)
+        surface.put(window,a,b,width,height)
+        windows.append(window)
+    def finish():
+        for window in windows:window.destroy()
+        sp.Popen(["xfce4-session-logout","--halt"])
+        return False
+    GLib.timeout_add(2100,finish)
+
 def quick_action(parent):
     # The notch has one action. Ask before requesting normal Xfce shutdown.
     msg=Gtk.MessageDialog(transient_for=parent,modal=True,
@@ -202,8 +230,7 @@ def quick_action(parent):
     msg.set_default_response(Gtk.ResponseType.CANCEL)
     try: answer=msg.run()
     finally: msg.destroy()
-    if answer==Gtk.ResponseType.YES:
-        sp.Popen(["xfce4-session-logout","--halt"])
+    if answer==Gtk.ResponseType.YES:farewell()
 
 def power_symbol(c,x,y,focus):
     c.save(); c.translate(x,y); c.scale(1+.12*focus,1+.12*focus)
@@ -213,8 +240,8 @@ def power_symbol(c,x,y,focus):
     c.move_to(0,-11.5); c.line_to(0,-.8); c.stroke()
     c.restore()
 
-TOOLS=('Herunterfahren','Timer','Zurück','Wiedergabe / Pause','Weiter','Lokale Hinweise','ChatGPT im Browser','EVMS-Schere · Bildschirmausschnitt')
-def media(command):
+TOOLS=('Herunterfahren','Timer','Zurück','Wiedergabe / Pause','Weiter','Lokale Hinweise','ChatGPT im Browser')
+def media(command=None,report=None):
     from gi.repository import Gio
     def connect():
         bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
@@ -224,22 +251,27 @@ def media(command):
         players=[n for n in names if n.startswith('org.mpris.MediaPlayer2.')]
         path='/org/mpris/MediaPlayer2'
         interface='org.mpris.MediaPlayer2.Player'
+        chosen=None
         for name in players:
             try:
                 status=request(name,path,'org.freedesktop.DBus.Properties','Get',GLib.Variant('(ss)',(interface,'PlaybackStatus'))).unpack()[0]
-                if status=='Playing':break
+                if status=='Playing':
+                    chosen=name
+                    break
+                if status=='Paused' and not chosen:chosen=name
             except GLib.Error:continue
-        else:name=players[0] if players else None
-        if name:request(name,path,interface,command)
-        else:GLib.idle_add(Gdk.beep)
+        if chosen and command:request(chosen,path,interface,command)
+        return bool(chosen)
     def worker():
-        try:connect()
-        except GLib.Error:GLib.idle_add(Gdk.beep)
+        try:found=connect()
+        except GLib.Error:found=False
+        if report:GLib.idle_add(report,found)
     import threading
     threading.Thread(target=worker,daemon=True).start()
 
 class Helper:
     def __init__(self):
+        self.playing=self.probing=False
         self.end=None
         self.notice=False
         self.agenda=[]
@@ -251,7 +283,14 @@ class Helper:
         if self.end is None:return ''
         seconds=max(0,math.ceil(self.end-time.monotonic()))
         return '%02d:%02d'%divmod(seconds,60)
+    def detected(self,found):
+        self.playing=found
+        self.probing=False
+        return False
     def check(self):
+        if not self.probing:
+            self.probing=True
+            media(report=self.detected)
         now=surface.datetime.datetime.now()
         key=(now.replace(second=0,microsecond=0),surface.file_stamp(surface.EVENTS),
              surface.file_stamp(surface.NOTE),surface.file_stamp(self.file))
@@ -397,6 +436,7 @@ class Island:
         else:
             self.width=small+(366-small)*f
             self.height=36+14*f
+        self.width-= (60 if self.helper.playing else 162)*f
         # The host is 366px wide and the remote base width is at most 240px.
         self.width=min(366,self.width)
         if self.pointer is not None:
@@ -409,11 +449,12 @@ class Island:
         if not (self.ready and self.hover and self.open.x>=.84):return None
         px,py=self.power_position()
         if (x-px)**2+(y-py)**2<=20**2:return 0
-        for i,(cx,radius) in enumerate(self.buttons(),1):
+        for i,cx,radius in self.buttons():
             if abs(x-cx)<radius and abs(y-py)<=20:return i
         return None
     def buttons(self):
-        return [(85,26),(128,15),(159,15),(190,15),(221,15),(255,18),(291,16)]
+        if self.helper.playing:return [(2,78,15),(3,111,16),(4,144,15),(5,178,15),(6,214,19)]
+        return [(5,76,15),(6,112,19)]
     def point(self,x,y,W):
         self.hover=True
         self.pointer=(x-W/2,y)
@@ -469,8 +510,9 @@ class Island:
             if focus:
                 c.set_source_rgba(1,.20,.25,.17);c.arc(px,py,18,0,math.tau);c.fill()
             power_symbol(c,px,py,focus)
-            icons=[self.helper.remaining() or '◷','◀','▶Ⅱ','▶','✦','GPT','✂']
-            for i,((x,radius),icon) in enumerate(zip(self.buttons(),icons),1):
+            icons={2:'◀',3:'▶Ⅱ',4:'▶',5:'✦',6:'GPT'}
+            for i,x,radius in self.buttons():
+                icon=icons[i]
                 if self.hot==i:
                     glass=surface.glass
                     glass.outline(c,x-radius+1,py-16,2*radius-2,32,12)
@@ -582,6 +624,7 @@ def widgets():
     GLib.timeout_add_seconds(4,sample_idle)
     monitors=surface.rects()
     desk=surface.Desktop(paint)
+    for tile in desk.tiles:tile.helper=island.helper
     try:
         gi.require_version('Wnck','3.0')
         from gi.repository import Wnck
@@ -649,10 +692,6 @@ def widgets():
         if e.button!=1 or e.type!=Gdk.EventType.BUTTON_PRESS:return False
         index=island.hit(e.x-(w.get_allocated_width()-island.width)/2,e.y)
         if index is None:return True
-        if index==7:
-            island.leave()
-            GLib.timeout_add(380,surface.snip)
-            return True
         try:island.helper.action(index,w,e)
         except OSError as err:
             msg=Gtk.MessageDialog(text=str(err),buttons=Gtk.ButtonsType.OK)
