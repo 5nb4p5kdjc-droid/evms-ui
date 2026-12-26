@@ -577,6 +577,35 @@ window headerbar.titlebar button.titlebutton:active { background-color: #606064;
 window headerbar.titlebar button.titlebutton.close:hover { background-color: #e81123; color: white; }
 window headerbar.titlebar button.titlebutton.close:active { background-color: #ba1020; color: white; }
 /* END EVMS WINDOW KEYS 1 */"""
+LEGACY_FRAME_CSS=FRAME_CSS
+FRAME_CSS=FRAME_CSS.replace('headerbar.titlebar button.titlebutton','headerbar button.titlebutton')
+FRAME4_CSS=FRAME_CSS.replace(
+    'headerbar button.titlebutton','windowcontrols.end button').replace(
+    '/* END EVMS WINDOW KEYS 1 */','windowcontrols.end { margin: 0; padding: 0; }\nwindowcontrols.end button > image { background: transparent; padding: 0; }\n/* END EVMS WINDOW KEYS 1 */')
+
+def install_headerbars():
+    for version,style in (('3.0',FRAME_CSS),('4.0',FRAME4_CSS)):
+        folder=P/('gtk-'+version)
+        if folder.is_symlink():continue
+        css=folder/'gtk.css'
+        if not css.is_symlink():
+            old=css.read_text() if css.exists() else ''
+            new=old.replace(LEGACY_FRAME_CSS,style)
+            if '/* EVMS WINDOW KEYS 1 */' not in new:new+='\n'+style+'\n'
+            if new!=old:glass.write(css,new)
+        settings=folder/'settings.ini'
+        if settings.is_symlink():continue
+        old=settings.read_text() if settings.exists() else ''
+        lines=old.splitlines(keepends=True)
+        if any(line.partition('=')[0].strip()=='gtk-decoration-layout' for line in lines):continue
+        value='gtk-decoration-layout=menu:minimize,maximize,close\n'
+        for i,line in enumerate(lines):
+            if line.strip()=='[Settings]':
+                lines.insert(i+1,'\n'+value)
+                break
+        else:lines.append('\n[Settings]\n'+value)
+        glass.write(settings,''.join(lines))
+
 FRAME_RC="""active_text_color=#f5f5f6
 inactive_text_color=#bbbbbf
 button_offset=0
@@ -645,11 +674,7 @@ def install_frames():
     if not (folder/'themerc').is_file():
         for filename,content in reversed(list(frame_assets().items())):
             glass.write(folder/filename,content)
-    css=P/'gtk-3.0'/'gtk.css'
-    if not css.is_symlink():
-        previous=css.read_text() if css.exists() else ''
-        if '/* EVMS WINDOW KEYS 1 */' not in previous:
-            glass.write(css,previous+'\n'+FRAME_CSS+'\n')
+    install_headerbars()
     for channel_name,prop,kind,value in (
         ('xfwm4','theme','string',FRAME_NAME),
         ('xfwm4','button_layout','string','O|HMC'),
@@ -1635,6 +1660,114 @@ class Switcher:
         if e.keyval==Gdk.KEY_Escape:return self.close()
         if e.keyval in (Gdk.KEY_Return,Gdk.KEY_KP_Enter):return self.close(True)
         if e.keyval in (Gdk.KEY_Tab,Gdk.KEY_Down,Gdk.KEY_Up):return self.step(-1 if e.keyval==Gdk.KEY_Up else 1)
+        return True
+
+# Keep the existing theme for Xfwm and use its artwork unchanged in custom frames.
+@functools.lru_cache(maxsize=16)
+def key_image(part,state):
+    loader=GdkPixbuf.PixbufLoader.new_with_type('xpm')
+    loader.write(frame_xpm(part,state).encode())
+    loader.close()
+    return loader.get_pixbuf()
+
+def key_target(task,api,scale):
+    if not task or task.get_window_type() not in (api.WindowType.NORMAL,api.WindowType.DIALOG):return
+    if task.is_minimized() or task.is_fullscreen() or task.get_pid()==os.getpid():return
+    x,y,width,height=task.get_geometry()
+    # Xfwm already supplies the three controls on framed windows.
+    if task.get_client_window_geometry()[1]-y>=18*scale:return
+    if width<180*scale or height<75*scale:return
+    action=api.WindowActions
+    middle=('maximize-toggled',action.UNMAXIMIZE) if task.is_maximized() else ('maximize',action.MAXIMIZE)
+    actions=task.get_actions()
+    keys=tuple(k if actions & mask else None for k,mask in
+               [('hide',action.MINIMIZE),middle,('close',action.CLOSE)])
+    if any(keys):return task.get_xid(),(x+width)//scale-144,y//scale,keys
+
+class WindowKeys:
+    def __init__(self,desk,api):
+        self.desk,self.api=desk,api
+        self.screen=api.Screen.get_default()
+        self.screen.force_update()
+        self.win=w=newwin(True,overlay=True)
+        w.set_title('EVMS · Fenstersteuerung')
+        box=Gtk.Box()
+        w.add(box)
+        self.images=[Gtk.Image() for _ in range(3)]
+        for image in self.images:box.pack_start(image,False,False,0)
+        self.pending=self.target=self.pressed=self.hover=None
+        w.connect('button-press-event',self.press)
+        w.connect('button-release-event',self.release)
+        w.connect('motion-notify-event',self.motion)
+        self.screen.connect('active-window-changed',self.hide)
+        GLib.timeout_add(100,self.poll)
+    def hide(self,*args):
+        if self.target:self.win.hide()
+        self.pending=self.target=self.pressed=self.hover=None
+    def current(self):
+        if Snip.current or (self.desk.dock and self.desk.dock.picker):return None,None
+        task=self.screen.get_active_window()
+        return task,key_target(task,self.api,self.win.get_scale_factor())
+    def poll(self):
+        task,target=self.current()
+        if not target or (self.target and self.target!=target):
+            self.hide()
+            return True
+        _,left,top,keys=target
+        root=Gdk.get_default_root_window()
+        device=root.get_display().get_default_seat().get_pointer()
+        _,x,y,mask=root.get_device_position(device)
+        if not (left<=x<left+144 and top<=y<top+(42 if self.target else 7)):
+            self.hide()
+        elif not self.target:
+            buttons=Gdk.ModifierType
+            if mask & (buttons.BUTTON1_MASK|buttons.BUTTON2_MASK|buttons.BUTTON3_MASK):
+                self.pending=None
+            elif self.pending==target:
+                # A floating window above the active app owns its own corner.
+                scale=self.win.get_scale_factor()
+                for other in reversed(self.screen.get_windows_stacked()):
+                    if other.get_xid()==target[0]:break
+                    if other.is_minimized() or not other.is_visible_on_workspace(self.screen.get_active_workspace()):continue
+                    a,b,w,h=other.get_geometry()
+                    if a<=x*scale<a+w and b<=y*scale<b+h:
+                        self.pending=None
+                        return True
+                self.target=target
+                self.hover=(x-left)//48
+                self.paint()
+                put(self.win,left,top,144,42)
+            else:self.pending=target
+        return True
+    def paint(self):
+        for i,(image,key) in enumerate(zip(self.images,self.target[3])):
+            state='inactive' if not key else 'pressed' if i==self.pressed else 'prelight' if i==self.hover else 'active'
+            image.set_from_pixbuf(key_image(key or ('hide','maximize','close')[i],state))
+            image.set_opacity(1 if key else .55)
+    def index(self,e):
+        if 0<=e.x<144 and 0<=e.y<42:return int(e.x//48)
+    def motion(self,w,e):
+        i=self.index(e)
+        if self.target and i!=self.hover:
+            self.hover=i
+            self.paint()
+        return True
+    def press(self,w,e):
+        if self.target and e.button==1 and e.type==Gdk.EventType.BUTTON_PRESS:
+            self.pressed=self.index(e)
+            self.paint()
+        return True
+    def release(self,w,e):
+        pressed,target=self.pressed,self.target
+        self.hide()
+        if e.button!=1 or pressed is None or pressed!=self.index(e):return True
+        task,now=self.current()
+        if not task or now!=target:return True
+        key=target[3][pressed]
+        if key=='hide':task.minimize()
+        elif key=='maximize':task.maximize()
+        elif key=='maximize-toggled':task.unmaximize()
+        elif key=='close':task.close(e.time)
         return True
 
 class DesktopCorner:

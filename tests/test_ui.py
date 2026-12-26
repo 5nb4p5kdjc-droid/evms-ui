@@ -333,6 +333,54 @@ with tempfile.TemporaryDirectory() as h:
                 assert file.is_file()
                 assert file.read_text().splitlines()[2]=='"48 42 4 1",'
         assert '#e81123' in (folder/'close-prelight.xpm').read_text()
+    from types import SimpleNamespace as NS
+    from unittest.mock import Mock
+    Gtk.CssProvider().load_from_data(surface.FRAME4_CSS.encode())
+    css.write_text('/* private */\n'+surface.LEGACY_FRAME_CSS)
+    surface.install_headerbars()
+    assert css.read_text()=='/* private */\n'+surface.FRAME_CSS
+    assert (p/'gtk-4.0/gtk.css').read_text().count(surface.FRAME4_CSS)==1
+    for v in ('3','4'):
+        assert (p/f'gtk-{v}.0/settings.ini').read_text().count('gtk-decoration-layout=menu:minimize,maximize,close')==1
+    task=Mock()
+    task.get_geometry.return_value=task.get_client_window_geometry.return_value=(20,30,500,320)
+    task.get_window_type.return_value=1
+    task.is_minimized.return_value=task.is_fullscreen.return_value=task.is_maximized.return_value=False
+    task.get_xid.return_value=77
+    task.get_actions.return_value=15
+    wm=Mock()
+    wm.Screen.get_default.return_value.get_active_window.return_value=task
+    wm.Screen.get_default.return_value.get_windows_stacked.return_value=[task]
+    wm.WindowType=NS(NORMAL=1,DIALOG=2)
+    wm.WindowActions=NS(MINIMIZE=1,MAXIMIZE=2,UNMAXIMIZE=4,CLOSE=8)
+    with patch.object(surface.GLib,'timeout_add'):
+        keys=surface.WindowKeys(NS(dock=None),wm)
+    def reveal_keys(index):
+        x=24+48*index
+        with patch.object(surface.Gdk,'get_default_root_window') as root:
+            root.return_value.get_device_position.return_value=(None,376+x,32,0)
+            keys.poll();assert not keys.win.get_visible()
+            keys.poll();assert keys.win.get_visible()
+        event=NS(x=x,y=14,type=surface.Gdk.EventType.BUTTON_PRESS,button=1,time=123)
+        keys.press(keys.win,event)
+        return event
+    for i,op in enumerate(('minimize','maximize','unmaximize','close')):
+        task.is_maximized.return_value=i==2
+        keys.release(keys.win,reveal_keys([0,1,1,2][i]))
+        getattr(task,op).assert_called_once()
+    event=reveal_keys(2)
+    task.get_xid.return_value=78
+    keys.release(keys.win,event)
+    task.close.assert_called_once_with(123)
+    task.get_actions.return_value=8
+    assert keys.current()[1][-1]==(None,None,'close')
+    task.is_fullscreen.return_value=True
+    assert keys.current()[1] is None
+    task.is_fullscreen.return_value=False
+    task.get_client_window_geometry.return_value=(24,72,492,274)
+    assert keys.current()[1] is None
+    keys.win.destroy()
+    print('PASS: custom title buttons, GTK migration, target changes, unsupported actions and fullscreen')
     tile=surface.Tile('clock',api['paint'])
     with patch.object(tile.win,'queue_draw') as paint,patch.object(surface.time,'strftime',return_value='02:57'):
         for i in range(60):tile.update(dict(clock=True),{},[(0,0,1920,1080)],(1,1),'')

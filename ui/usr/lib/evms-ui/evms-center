@@ -573,6 +573,12 @@ def widgets():
     GLib.timeout_add_seconds(4,sample_idle)
     monitors=surface.rects()
     desk=surface.Desktop(paint)
+    try:
+        gi.require_version('Wnck','3.0')
+        from gi.repository import Wnck
+        desk.window_keys=surface.WindowKeys(desk,Wnck)
+    except (ValueError,ImportError,AttributeError,GLib.Error) as err:
+        print('EVMS-Fenstertasten:',err,file=sys.stderr)
     notch=surface.newwin(True,overlay=True)
     notch.set_title('EVMS Notch')
     def draw(w,c):
