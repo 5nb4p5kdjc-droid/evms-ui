@@ -229,17 +229,99 @@ def farewell():
         return False
     GLib.timeout_add(2100,finish)
 
-def quick_action(parent):
-    # The notch has one action. Ask before requesting normal Xfce shutdown.
+def power_error(parent,message):
+    msg=Gtk.MessageDialog(transient_for=parent,modal=True,
+        message_type=Gtk.MessageType.ERROR,buttons=Gtk.ButtonsType.OK,
+        text=message)
+    try:msg.run()
+    finally:msg.destroy()
+
+def lock_screen(parent):
+    # Delegate authentication to the existing session locker. Never substitute
+    # a decorative overlay or an unlocked blank screen for a real lock.
+    try:
+        locker=surface.power_locker(surface.power_bus_names())
+        command={
+            'xfce':['/usr/bin/xfce4-screensaver-command','--lock'],
+            'light':['/usr/bin/light-locker-command','--lock'],
+            'other':['/usr/bin/xflock4'],
+        }.get(locker)
+        if command is None:
+            power_error(parent,'Keine aktive Bildschirmsperre. Bitte EVMS-Zentrale → System → Energieversorgung prüfen.')
+            return False
+        proc=sp.Popen(command,stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+    except (OSError,ValueError,GLib.Error) as err:
+        power_error(parent,'Sperren nicht möglich: '+str(err)[:200])
+        return False
+    def finished():
+        code=proc.poll()
+        if code is None:return True
+        if code:power_error(parent,'Die Bildschirmsperre konnte nicht aktiviert werden.')
+        return False
+    GLib.timeout_add(200,finished)
+    return True
+
+def quick_action(parent,action='shutdown'):
+    # Power requests always require an explicit second confirmation.
+    if action not in ('shutdown','restart'):raise ValueError('Unbekannte Energieaktion.')
+    restart=action=='restart'
+    title='Neu starten' if restart else 'Herunterfahren'
     msg=Gtk.MessageDialog(transient_for=parent,modal=True,
         message_type=Gtk.MessageType.QUESTION,buttons=Gtk.ButtonsType.NONE,
-        text="Rechner herunterfahren?")
+        text='Rechner neu starten?' if restart else 'Rechner herunterfahren?')
     msg.format_secondary_text("Speichere vorher deine geöffneten Dokumente.")
-    msg.add_buttons("Abbrechen",Gtk.ResponseType.CANCEL,"Herunterfahren",Gtk.ResponseType.YES)
+    msg.add_buttons("Abbrechen",Gtk.ResponseType.CANCEL,title,Gtk.ResponseType.YES)
     msg.set_default_response(Gtk.ResponseType.CANCEL)
-    try: answer=msg.run()
-    finally: msg.destroy()
-    if answer==Gtk.ResponseType.YES:farewell()
+    try:answer=msg.run()
+    finally:msg.destroy()
+    if answer!=Gtk.ResponseType.YES:return
+    if restart:
+        try:sp.Popen(['/usr/bin/xfce4-session-logout','--reboot'])
+        except OSError as err:power_error(parent,str(err))
+    else:farewell()
+
+POWER_MENU_ITEMS=(('Sperren','system-lock-screen-symbolic','lock'),
+    ('Neustart','system-reboot-symbolic','restart'),
+    ('Herunterfahren','system-shutdown-symbolic','shutdown'))
+
+def power_menu(parent,event):
+    # Native GTK menu provides keyboard operation, click-away and Escape.
+    # A dedicated style gives it the existing EVMS dark glass look.
+    menu=Gtk.Menu()
+    menu.set_name('evms-power-menu')
+    css=Gtk.CssProvider()
+    css.load_from_data(b"""
+        #evms-power-menu { background-color: #222630; color: #f3f5ff;
+            border: 1px solid #606b82; border-radius: 12px; padding: 6px; }
+        #evms-power-menu menuitem { color: #f3f5ff; padding: 8px 14px; border-radius: 8px; }
+        #evms-power-menu menuitem:hover, #evms-power-menu menuitem:selected {
+            background-color: #3a485e; color: white; }
+    """)
+    menu.get_style_context().add_provider(css,Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    def activate(_,action):
+        if action=='lock':GLib.idle_add(lambda:(lock_screen(parent),False)[1])
+        else:GLib.idle_add(lambda:(quick_action(parent,action),False)[1])
+    for title,icon,action in POWER_MENU_ITEMS:
+        item=Gtk.MenuItem()
+        item.get_style_context().add_provider(css,Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        row=Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL,spacing=12)
+        image=Gtk.Image.new_from_icon_name(icon,Gtk.IconSize.MENU)
+        image.set_pixel_size(18)
+        text=Gtk.Label(label=title,xalign=0)
+        row.pack_start(image,False,False,0)
+        row.pack_start(text,True,True,0)
+        item.add(row);item.connect('activate',activate,action)
+        item.get_accessible().set_name(title)
+        menu.append(item)
+    menu.show_all()
+    # Hold a reference only while the menu is open; nothing is polled.
+    power_menu.current=menu
+    def closed(widget):
+        if getattr(power_menu,'current',None) is widget:power_menu.current=None
+        GLib.idle_add(lambda:(widget.destroy(),False)[1])
+    menu.connect('deactivate',closed)
+    menu.popup_at_pointer(event)
+    return menu
 
 def power_symbol(c,x,y,focus):
     c.save(); c.translate(x,y); c.scale(1+.12*focus,1+.12*focus)
@@ -249,7 +331,7 @@ def power_symbol(c,x,y,focus):
     c.move_to(0,-11.5); c.line_to(0,-.8); c.stroke()
     c.restore()
 
-TOOLS=('Herunterfahren','Timer','Zurück','Wiedergabe / Pause','Weiter','Lokale Hinweise','ChatGPT im Browser')
+TOOLS=('Energieoptionen','Timer','Zurück','Wiedergabe / Pause','Weiter','Lokale Hinweise','ChatGPT im Browser')
 def media(command=None,report=None):
     from gi.repository import Gio
     def connect():
@@ -338,7 +420,7 @@ class Helper:
                 surface.glass.write(surface.NOTE,'')
         self.check()
     def action(self,index,w,event):
-        if index==0:quick_action(w)
+        if index==0:power_menu(w,event)
         elif index==1:
             items=[(f'{m} Minuten',lambda m=m:self.timer(m)) for m in (1,3,5,10,15,20,25,30,45,60)]
             if self.end is not None:items.insert(0,('Stoppen · '+self.remaining(),lambda:self.timer(0)))
