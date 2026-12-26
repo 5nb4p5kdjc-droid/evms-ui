@@ -3,6 +3,15 @@
 import sys, os, re, time, math, json, tempfile, uuid, subprocess as sp
 from pathlib import Path
 from functools import lru_cache
+# The normal Office launch needs neither a GTK session nor a second Python
+# process. Keep the existing GUI fallback if ONLYOFFICE is not installed.
+if __name__ == '__main__' and len(sys.argv)==3 and sys.argv[1]=='--office-launch':
+    flag={'writer':'word','sheets':'cell','slides':'slide'}.get(sys.argv[2])
+    if flag:
+        import shutil
+        cmd=next((path for name in ('onlyoffice-desktopeditors','desktopeditors')
+                  if (path:=shutil.which(name))),None)
+        if cmd:os.execv(cmd,[cmd,'--new:'+flag])
 import gi, cairo
 gi.require_version("Gtk","3.0")
 gi.require_version("Gdk","3.0")
@@ -272,6 +281,7 @@ def media(command=None,report=None):
 class Helper:
     def __init__(self):
         self.playing=self.probing=False
+        self.media_due=0
         self.end=None
         self.notice=False
         self.agenda=[]
@@ -288,8 +298,10 @@ class Helper:
         self.probing=False
         return False
     def check(self):
-        if not self.probing:
+        now_mono=time.monotonic()
+        if not self.probing and now_mono>=self.media_due:
             self.probing=True
+            self.media_due=now_mono+5
             media(report=self.detected)
         now=surface.datetime.datetime.now()
         key=(now.replace(second=0,microsecond=0),surface.file_stamp(surface.EVENTS),
@@ -553,9 +565,11 @@ def newer_package(path):
     return package,old,version
 def notch_delay(island,t,hello):
     if t<hello+.65 or island.open.x!=float(island.hover) or island.open.v or island.sleep.v:return 16
-    if island.sleep.x==1:return 190
+    if island.sleep.x==1:return 250
     if 2.06<t%4.45<2.63:return 32
-    return 70 if island.hover else 100
+    # Eye animation is deliberately gentle at rest, interactive transitions
+    # keep their full frame rate. A resting notch must not drive the compositor.
+    return 70 if island.hover else 200
 
 def libre_packages(lines):
     found=[]
@@ -655,7 +669,7 @@ def widgets():
     def configure_browser_frames():
         # A running browser owns its preferences. Recheck after it exits.
         try:
-            if surface.browser_frames():GLib.timeout_add_seconds(8,start_browser_frames)
+            if surface.browser_frames():GLib.timeout_add_seconds(30,start_browser_frames)
         except (OSError,ValueError) as err:print('EVMS-Browserrahmen:',err,file=sys.stderr)
     def start_browser_frames():
         threading.Thread(target=configure_browser_frames,daemon=True).start()
@@ -677,7 +691,7 @@ def widgets():
                 pass
         return False
     GLib.timeout_add_seconds(90,refresh_ui)
-    GLib.timeout_add_seconds(15,lambda: (surface.software_schedule(),False)[1])
+    GLib.timeout_add_seconds(120,lambda: (surface.software_schedule(),False)[1])
     GLib.timeout_add_seconds(900,surface.software_schedule)
     data=current()
     island=Island()
@@ -1742,5 +1756,6 @@ if __name__=="__main__":
         if sys.argv[1:]==["--office-page"]:center.tabs.set_current_page(center.office_index)
         Gtk.main()
     else: sys.exit(2)
+
 
 
