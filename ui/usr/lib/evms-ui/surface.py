@@ -997,7 +997,9 @@ def browser_frames():
 # Use the existing Xfce daemons, not another background idle loop. The
 # confirmed 60-minute profile is applied once; local edits afterwards win.
 POWER_STATUS=P/'power-status.txt'
-POWER_DONE=P/'.power-profile-264'
+POWER_DONE=P/'.power-profile-265'
+POWER_MODE=P/'power-mode.txt'
+POWER_MODES=('display','lock','standby')
 POWER_MANAGER='xfce4-power-manager'
 POWER_PLUGGABLE='xfce4-screensaver'
 POWER_PREFIX='/xfce4-power-manager/'
@@ -1006,6 +1008,28 @@ POWER_MINUTES=60
 def power_status():
     try:return POWER_STATUS.read_text()[:600]
     except OSError:return 'Das 60-Minuten-Energieprofil wird bei der nächsten EVMS-Anmeldung geprüft.'
+
+def power_mode():
+    try:mode=POWER_MODE.read_text().strip()
+    except OSError:mode=''
+    # Resume failed on the target Mac mini. Use a display-only profile
+    # until the owner explicitly chooses hardware suspend again.
+    return mode if mode in POWER_MODES else 'display'
+
+def power_button_guard():
+    """Read-only proof of Xfce's low-level power-key inhibitor."""
+    try:
+        bus=Gio.bus_get_sync(Gio.BusType.SYSTEM,None)
+        rows=bus.call_sync('org.freedesktop.login1','/org/freedesktop/login1',
+             'org.freedesktop.login1.Manager','ListInhibitors',None,None,
+             Gio.DBusCallFlags.NO_AUTO_START,2000,None).unpack()[0]
+        for what,who,why,mode,uid,pid in rows:
+            if 'handle-power-key' not in what.split(':') or mode!='block' or uid!=os.getuid():continue
+            try:
+                if Path(os.readlink(f'/proc/{pid}/exe')).name=='xfce4-power-manager':return True
+            except OSError:continue
+    except (OSError,ValueError,TypeError,GLib.Error):pass
+    return False
 
 def power_bus_names():
     bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
@@ -1066,14 +1090,18 @@ def power_wait(test):
         time.sleep(.25)
     return False
 
-def power_setup(force=False):
+def power_setup(force=False,mode=None):
     import fcntl
     # Called only by the EVMS session (or its System page), without root.
     if os.environ.get('EVMS_SESSION')!='1' or os.environ.get('XDG_CONFIG_HOME')!=str(P) or os.getuid()==0:
         return 'Nur innerhalb einer normalen EVMS-Sitzung verfügbar.'
+    if mode is not None and mode not in POWER_MODES:raise ValueError('Unbekannter Energiemodus.')
+    selected=mode or power_mode()
     def status(msg,done=False):
         glass.write(POWER_STATUS,msg)
-        if done:glass.write(POWER_DONE,'1')
+        if done:
+            glass.write(POWER_MODE,selected)
+            glass.write(POWER_DONE,'1')
         return msg
     try:
         P.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -1083,11 +1111,18 @@ def power_setup(force=False):
             if POWER_DONE.exists() and not force:return power_status()
             names=power_bus_names()
             missing=power_missing(names)
+            if POWER_MANAGER not in missing:
+                # Disable the previous automatic suspend first, even if the
+                # locker is missing. Arm a new suspend only after lock checks.
+                power_setting(POWER_MANAGER,POWER_PREFIX+'inactivity-on-ac','uint',0)
+                # A short press while the system is awake must not power off.
+                power_setting(POWER_MANAGER,POWER_PREFIX+'power-button-action','uint',0)
+                power_setting(POWER_MANAGER,POWER_PREFIX+'logind-handle-power-key','bool',False)
             if missing:
                 return status('Noch nicht aktiviert · benötigt: '+', '.join(missing)+'. In der Zentrale → System → Energieversorgung installieren.')
             locker=power_locker(names)
             if locker=='other':
-                return status('Vorhandene andere Bildschirmsperre erkannt. Keine automatische Änderung, um konkurrierende Sperren zu vermeiden.')
+                return status('Vorhandene andere Bildschirmsperre erkannt. Automatische Standby-Aktion deaktiviert, keine neue Bildschirmsperre eingerichtet.')
             # Configure the lock before enabling an automatic sleep action.
             if locker in ('none','xfce'):
                 for path,kind,value in (
@@ -1104,11 +1139,12 @@ def power_setup(force=False):
             # The signed update only modifies the private EVMS profile, not
             # global logind, ACPI or other accounts. Light Locker follows the
             # native X11 blank timer and Xfce's lock-before-suspend request.
-            can_sleep=power_can_suspend()
+            can_sleep=selected=='standby' and power_can_suspend()
+            screen_off=selected!='lock'
             for prop,kind,value in (
                 ('lock-screen-suspend-hibernate','bool',True),
-                ('dpms-enabled','bool',True),('blank-on-ac','int',POWER_MINUTES),
-                ('dpms-on-ac-sleep','uint',0),('dpms-on-ac-off','uint',POWER_MINUTES),
+                ('dpms-enabled','bool',screen_off),('blank-on-ac','int',POWER_MINUTES),
+                ('dpms-on-ac-sleep','uint',0),('dpms-on-ac-off','uint',POWER_MINUTES if screen_off else 0),
                 ('inactivity-sleep-mode-on-ac','uint',1), # XFPM_DO_SUSPEND
                 ('inactivity-on-ac','uint',POWER_MINUTES if can_sleep else 0)):
                 power_setting(POWER_MANAGER,POWER_PREFIX+prop,kind,value)
@@ -1116,30 +1152,44 @@ def power_setup(force=False):
                 sp.Popen(['/usr/bin/xfce4-power-manager'],stdout=sp.DEVNULL,stderr=sp.DEVNULL,start_new_session=True)
                 if not power_wait(lambda names:'org.xfce.PowerManager' in names):
                     return status('Energieprofil gespeichert; Xfce-Energieverwaltung konnte nicht bestätigt werden. Erneut anmelden.')
-            if can_sleep:return status('60 Minuten · Sperren und Standby im Netzbetrieb konfiguriert. USB-Aufwecken am Gerät testen.',True)
-            if locker=='xfce':
-                return status('60 Minuten · Sperren und Bildschirm aus. Standby ist momentan nicht freigegeben oder wird nicht unterstützt.',True)
-            return status('60 Minuten · Bildschirm aus konfiguriert; Standby derzeit nicht verfügbar. Vorhandene Light-Locker-Sperre am Gerät prüfen.',True)
+            guard=('Kurzes Drücken des Einschaltknopfs wird von Xfce abgefangen.' if power_button_guard()
+                   else 'Schutz des Einschaltknopfs noch nicht bestätigt; zum Ausschalten die Notch verwenden.')
+            if can_sleep:message='60 Minuten · Sperren und Standby konfiguriert. Aufwecken am Gerät testen.'
+            elif selected=='lock':message='60 Minuten · Nur sperren, kein Standby und keine DPMS-Monitorabschaltung.'
+            elif selected=='standby':message='60 Minuten · Bildschirm aus; Standby nicht freigegeben oder nicht unterstützt.'
+            else:message='60 Minuten · Sperren und Bildschirme aus. Rechner bleibt bewusst eingeschaltet.'
+            if locker=='light':message+=' Vorhandene Light-Locker-Sperre am Gerät prüfen.'
+            return status(message+' '+guard,True)
     except (OSError,ValueError,sp.SubprocessError,GLib.Error) as err:
         return status('Energieprofil nicht vollständig bestätigt · '+str(err)[:240])
 
 def power_usb_status():
-    # Read-only diagnostic: USB endpoint wake permission is not a guarantee
-    # that the host controller or firmware supports resume from suspend.
+    # Report the USB endpoint and controller chain. No changes to sysfs;
+    # some Mac firmware cannot resume from deep sleep despite enabled flags.
     devices={}
+    state={'enabled':'aktiviert','disabled':'nicht aktiviert'}
     for interface in Path('/sys/bus/usb/devices').glob('*:*'):
         try:
             if (interface/'bInterfaceClass').read_text().strip()!='03':continue
             proto=(interface/'bInterfaceProtocol').read_text().strip()
-            if proto not in ('01','02'):continue
             parent=interface.resolve().parent
             wake=(parent/'power/wakeup').read_text().strip()
-            devices[('Tastatur' if proto=='01' else 'Maus',parent.name)]=wake
+            kind={'01':'Tastatur','02':'Maus'}.get(proto,'HID-Gerät')
+            upstream=[]
+            for host in parent.parents:
+                if host==Path('/sys/devices'):break
+                try:value=(host/'power/wakeup').read_text().strip()
+                except OSError:continue
+                if value in state:upstream.append(host.name+': '+state[value])
+            devices[(kind,parent.name)]=(state.get(wake,'nicht auslesbar'),upstream)
         except OSError:continue
-    if not devices:return 'USB-Wecken: keine eindeutig auslesbare USB-Maus/Tastatur. Standby am Rechner testen.'
-    rows=[kind+': '+('aktiviert' if wake=='enabled' else 'nicht aktiviert' if wake=='disabled' else 'unbekannt')
-          for (kind,_),wake in sorted(devices.items())]
-    return 'USB-Wecken (Gerät): '+', '.join(rows)+'. Auch Controller und Firmware müssen das Aufwecken unterstützen.'
+    rows=[kind+' ('+port+'): '+wake+(' · Verbindung: '+', '.join(upstream) if upstream else '')
+          for (kind,port),(wake,upstream) in sorted(devices.items())]
+    try:sleep=Path('/sys/power/mem_sleep').read_text().strip()
+    except OSError:sleep='nicht auslesbar'
+    return ('USB-Wecken: '+('; '.join(rows) if rows else 'keine auslesbare USB-Maus/Tastatur')+
+            '. Schlafmodus: '+sleep+'. Firmware-Unterstützung muss am Rechner getestet werden.')
+
 
 def install_frames():
     folder=Path(GLib.get_user_data_dir())/'themes'/FRAME_NAME/'xfwm4'
