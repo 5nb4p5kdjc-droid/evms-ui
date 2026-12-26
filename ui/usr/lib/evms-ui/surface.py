@@ -466,7 +466,8 @@ def order(d):
     if isinstance(local,list) and all(pin_valid(i) for i in local) and len(local)==len(set(local)):
         return local[:]
     v=d.get('order')
-    return v[:] if isinstance(v,list) and all(type(i)==str for i in v) and sorted(v)==sorted(ORDER) else ORDER[:]
+    if isinstance(v,list) and all(type(i)==str and i in ORDER for i in v) and len(v)==len(set(v)):return v[:]
+    return ['start']
 
 def pin_move(ids,keys,index):
     # Move existing links instead of creating duplicates.
@@ -1397,15 +1398,52 @@ def office_icon(kind,size=96,opened=False):
     gradient(0,53,[(0,tint(.13)),(.55,tint(-.09)),(1,tint(-.48))]);c.fill()
     buf=io.BytesIO();surf.write_to_png(buf);return buf.getvalue()
 
-def office_shortcuts(on_desktop=False):
+def office_entry(kind):
+    icon_dir=P/'office-icons'
+    _,name,desc,flag,_=next(row for row in OFFICE_APPS if row[0]==kind)
+    command=['/usr/bin/evms-center','--office-notes'] if kind=='note' else ['/usr/bin/evms-center','--office-launch',kind]
+    asset=icon_dir/(kind+'-classic.png')
+    icon_value=str(asset).replace('\\','\\\\').replace('\n','\\n').replace('\r','\\r').replace('\t','\\t')
+    data=("[Desktop Entry]\nType=Application\n"+f"Name={name}\nComment={desc}{' mit ONLYOFFICE' if flag else ''}\nExec={' '.join(command)}\nTryExec={command[0]}\nIcon={icon_value}\nTerminal=false\nCategories=Office;\n").encode('utf-8')
+    return data
+
+def office_desktop():
+    desktop=GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP)
+    return Path(desktop) if desktop and Path(desktop)!=Path.home() else Path.home()/'Desktop'
+
+def retire_auto_links():
+    # Earlier releases created a complete set each login. Preserve partial
+    # selections, symlinks, customized files and links referenced by dock pins.
+    folder=P/'desktop-backup-255'
+    marker=P/'.manual-desktop'
+    if marker.exists() or folder.is_symlink():return
+    desktop=office_desktop()
+    menu=Path(GLib.get_user_data_dir())/'applications'
+    pins=order(load())
+    links=[]
+    for kind,*_ in OFFICE_APPS:
+        link=desktop/('evms-office-'+kind+'.desktop')
+        src=menu/link.name
+        if (link.is_symlink() or src.is_symlink() or not link.is_file() or not src.is_file()
+                or link.stat().st_size>4096 or src.stat().st_size>4096
+                or src.read_bytes()!=office_entry(kind) or link.read_bytes()!=src.read_bytes()
+                or any(k.startswith('local:') and k.split(':',2)[2]==str(link) for k in pins)):break
+        links.append(link)
+    else:
+        folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+        for link in links:
+            dst=folder/link.name
+            if not dst.exists() and not dst.is_symlink():shutil.move(str(link),str(dst))
+    glass.write(marker,'1')
+
+def office_shortcuts(on_desktop=False,selected=None):
     icon_dir=P/'office-icons'
     icon_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
     menu_dir=Path(GLib.get_user_data_dir())/'applications'
     targets=[menu_dir]
     if on_desktop:
-        desktop=GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP)
-        if not desktop or Path(desktop)==Path.home():desktop=str(Path.home()/'Desktop')
-        targets.append(Path(desktop))
+        targets.append(office_desktop())
+        glass.write(P/'.manual-desktop','1')
     def create(path,data,mode):
         # Never overwrite existing user files (including symlinks).
         try:
@@ -1415,11 +1453,9 @@ def office_shortcuts(on_desktop=False):
         return True
     count=0
     for kind,name,desc,flag,_ in OFFICE_APPS:
-        command=['/usr/bin/evms-center','--office-notes'] if kind=='note' else ['/usr/bin/evms-center','--office-launch',kind]
-        asset=icon_dir/(kind+'-classic.png')
-        create(asset,office_icon(kind),0o644)
-        icon_value=str(asset).replace('\\','\\\\').replace('\n','\\n').replace('\r','\\r').replace('\t','\\t')
-        data=("[Desktop Entry]\nType=Application\n"+f"Name={name}\nComment={desc}{' mit ONLYOFFICE' if flag else ''}\nExec={' '.join(command)}\nTryExec={command[0]}\nIcon={icon_value}\nTerminal=false\nCategories=Office;\n").encode('utf-8')
+        if selected is not None and kind!=selected:continue
+        create(icon_dir/(kind+'-classic.png'),office_icon(kind),0o644)
+        data=office_entry(kind)
         for target in targets:
             target.mkdir(parents=True,exist_ok=True)
             path=target/('evms-office-'+kind+'.desktop')
@@ -1684,11 +1720,36 @@ def key_target(task,api,scale):
                [('hide',action.MINIMIZE),middle,('close',action.CLOSE)])
     if any(keys):return task.get_xid(),(x+width)//scale-144,y//scale,keys
 
+def browser_targets(screen,api,scale):
+    workspace=screen.get_active_workspace()
+    if not workspace:return {}
+    covered=[]
+    visible={}
+    for task in reversed(screen.get_windows_stacked()):
+        if task.is_minimized() or not task.is_visible_on_workspace(workspace):continue
+        x,y,w,h=task.get_geometry()
+        if task.get_window_type()==api.WindowType.NORMAL and not task.is_skip_tasklist():
+            browser=app_key(task.get_class_group_name()) or ''
+            if browser not in BROWSERS:browser=app_key(task.get_class_instance_name())
+            if browser in BROWSERS:
+                target=key_target(task,api,scale)
+                if target:
+                    xid,left,top,_=target
+                    height=38 if browser=='firefox' else 34
+                    # Never float above another user's window or a dialog.
+                    if not any(a<(left+144)*scale and b<(top+height)*scale and
+                               c>left*scale and d>top*scale for a,b,c,d in covered):
+                        visible[xid]=(task,target,height)
+        covered.append((x,y,x+w,y+h))
+    return visible
+
 class WindowKeys:
-    def __init__(self,desk,api):
+    def __init__(self,desk,api,owner=None,xid=None,height=42):
         self.desk,self.api=desk,api
         self.screen=api.Screen.get_default()
-        self.screen.force_update()
+        self.owner,self.xid,self.height=owner,xid,height
+        self.bars={}
+        if owner is None:self.screen.force_update()
         self.win=w=newwin(True,overlay=True)
         w.set_title('EVMS · Fenstersteuerung')
         box=Gtk.Box()
@@ -1699,16 +1760,43 @@ class WindowKeys:
         w.connect('button-press-event',self.press)
         w.connect('button-release-event',self.release)
         w.connect('motion-notify-event',self.motion)
+        w.connect('leave-notify-event',self.leave)
+        if owner is not None:return
         self.screen.connect('active-window-changed',self.hide)
         GLib.timeout_add(100,self.poll)
     def hide(self,*args):
         if self.target:self.win.hide()
         self.pending=self.target=self.pressed=self.hover=None
+    def leave(self,*args):
+        self.hover=None
+        if self.target:self.paint()
+    def browser_windows(self):
+        if Snip.current or (self.desk.dock and self.desk.dock.picker):return {}
+        return browser_targets(self.screen,self.api,self.win.get_scale_factor())
+    def sync_browsers(self):
+        visible=self.browser_windows()
+        for xid in self.bars.keys()-visible.keys():
+            bar=self.bars.pop(xid)
+            bar.hide()
+            bar.win.destroy()
+        for xid,(task,target,height) in visible.items():
+            if xid not in self.bars:
+                self.bars[xid]=WindowKeys(self.desk,self.api,self,xid,height)
+            bar=self.bars[xid]
+            if bar.target!=target:
+                bar.pressed=bar.hover=None
+                bar.target=target
+                bar.paint()
+                put(bar.win,target[1],target[2],144,height)
     def current(self):
         if Snip.current or (self.desk.dock and self.desk.dock.picker):return None,None
+        if self.owner is not None:
+            return self.owner.browser_windows().get(self.xid,(None,None))[:2]
         task=self.screen.get_active_window()
+        if task and task.get_xid() in self.bars:return None,None
         return task,key_target(task,self.api,self.win.get_scale_factor())
     def poll(self):
+        self.sync_browsers()
         task,target=self.current()
         if not target or (self.target and self.target!=target):
             self.hide()
@@ -1742,10 +1830,10 @@ class WindowKeys:
     def paint(self):
         for i,(image,key) in enumerate(zip(self.images,self.target[3])):
             state='inactive' if not key else 'pressed' if i==self.pressed else 'prelight' if i==self.hover else 'active'
-            image.set_from_pixbuf(key_image(key or ('hide','maximize','close')[i],state))
-            image.set_opacity(1 if key else .55)
+            pix=key_image(key or ('hide','maximize','close')[i],state)
+            image.set_from_pixbuf(pix.new_subpixbuf(0,(42-self.height)//2,48,self.height))
     def index(self,e):
-        if 0<=e.x<144 and 0<=e.y<42:return int(e.x//48)
+        if 0<=e.x<144 and 0<=e.y<self.height:return int(e.x//48)
     def motion(self,w,e):
         i=self.index(e)
         if self.target and i!=self.hover:
@@ -1759,7 +1847,10 @@ class WindowKeys:
         return True
     def release(self,w,e):
         pressed,target=self.pressed,self.target
-        self.hide()
+        if self.owner is None:self.hide()
+        elif self.target:
+            self.pressed=None
+            self.paint()
         if e.button!=1 or pressed is None or pressed!=self.index(e):return True
         task,now=self.current()
         if not task or now!=target:return True
@@ -2401,8 +2492,8 @@ def page(center):
     center.action('EVMS-Schere · Bildschirmausschnitt starten',lambda:sp.Popen(['/usr/bin/evms-center','--snip']))
     center.action('Ausschnitt · Super + Umschalt + S einrichten',shortcut)
     center.note('App vom Desktop in die Leiste ziehen. Rechtsklick zum Hinzufügen oder Entfernen. Offene Fenster bleiben bis zum Schließen sichtbar.')
-    center.action('Standardleiste wiederherstellen',lambda:commit(dockPins=None,order=ORDER))
-    center.action('Anordnung zurücksetzen',lambda:commit(dockPins=None,order=ORDER,**{'pos_'+k:None for k in NAMES}))
+    center.action('Standardleiste wiederherstellen',lambda:commit(dockPins=ORDER[:]))
+    center.action('Anordnung zurücksetzen',lambda:commit(**{'pos_'+k:None for k in NAMES}))
 def signalpath():
     token=os.environ.get('EVMS_SPLASH_TOKEN','')
     if not token.isdecimal():return None

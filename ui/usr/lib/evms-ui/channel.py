@@ -129,6 +129,7 @@ def layout_release(release):
         if release!=previous:raise ValueError('Layoutversion doppelt vergeben')
         return
     changes={k:v for k,v in release['values'].items() if k not in previous['values'] or v!=previous['values'][k]}
+    changes.pop('order',None)  # Dock pins belong to the local user.
     if 'dockVisible' in changes:changes['dock']=changes.pop('dockVisible')
     if 'side' in changes:
         for k in LOCATION_KEYS:
@@ -224,3 +225,4 @@ def resetdock():
                 d['values'].pop('dock',None)
                 d['version']=0
                 glass.write(LAST,json.dumps(d))
+

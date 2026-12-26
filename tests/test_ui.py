@@ -241,7 +241,7 @@ with tempfile.TemporaryDirectory() as h:
     old=surface.ORDER[::-1]
     assert surface.order(dict(order=old))==old
     assert surface.order(dict(dockPins=[],order=old))==[]
-    assert surface.order(dict(dockPins=['app:../oops.desktop']))==surface.ORDER
+    assert surface.order(dict(dockPins=['app:../oops.desktop']))==['start']
     assert surface.pin_move(['3','5','6'],['5'],3)==['3','6','5']
     assert surface.pin_move(['3','5','6'],['5','5','7'],0)==['5','7','3','6']
     assert surface.dock_groups([],{},[],3)[0][0][0]=='App hinzufügen'
@@ -379,6 +379,39 @@ with tempfile.TemporaryDirectory() as h:
     task.is_fullscreen.return_value=False
     task.get_client_window_geometry.return_value=(24,72,492,274)
     assert keys.current()[1] is None
+    # Two independent browsers, without mouse motion or activation.
+    def browser_mock(name,x,xid):
+        b=Mock()
+        b.get_geometry.return_value=b.get_client_window_geometry.return_value=(x,0,500,320)
+        b.get_window_type.return_value=1
+        b.is_minimized.return_value=b.is_fullscreen.return_value=b.is_maximized.return_value=False
+        b.is_skip_tasklist.return_value=False
+        b.is_visible_on_workspace.return_value=True
+        b.get_class_group_name.return_value=name
+        b.get_actions.return_value=15
+        b.get_xid.return_value=xid
+        return b
+    left=browser_mock('Firefox-esr',0,10)
+    right=browser_mock('Google-chrome',500,11)
+    screen=wm.Screen.get_default.return_value
+    screen.get_windows_stacked.return_value=[left,right]
+    screen.get_active_window.return_value=right
+    keys.poll()
+    assert set(keys.bars)=={10,11} and all(b.win.get_visible() for b in keys.bars.values())
+    assert keys.bars[10].win.target==(356,0,144,38)
+    assert keys.bars[11].win.target==(856,0,144,34)
+    bar=keys.bars[10]
+    event=NS(x=20,y=18,type=surface.Gdk.EventType.BUTTON_PRESS,button=1,time=123)
+    bar.press(bar.win,event);bar.release(bar.win,event)
+    left.minimize.assert_called_once();right.minimize.assert_not_called()
+    left.is_minimized.return_value=True
+    keys.poll()
+    assert set(keys.bars)=={11}
+    blocker=browser_mock('other',500,13)
+    screen.get_windows_stacked.return_value.append(blocker)
+    keys.poll()
+    assert not keys.bars
+    print('PASS: independent browser controls, inactive monitor, minimize and occlusion')
     keys.win.destroy()
     print('PASS: custom title buttons, GTK migration, target changes, unsupported actions and fullscreen')
     tile=surface.Tile('clock',api['paint'])
@@ -472,3 +505,23 @@ with tempfile.TemporaryDirectory() as h:
         surface.office_shortcuts()
         assert 'note-classic.png' in link.read_text()
     print('PASS: closed and active Office artwork, shared window, restore and asset migration')
+    with patch.object(surface.GLib,'get_user_data_dir',return_value=str(Path(h)/'menu')),patch.object(surface.GLib,'get_user_special_dir',return_value=str(Path(h)/'Desktop255')):
+        folder=Path(h)/'Desktop255'
+        surface.office_shortcuts(True)
+        marker=p/'.manual-desktop'
+        marker.unlink()
+        surface.retire_auto_links()
+        assert len(list((p/'desktop-backup-255').glob('*.desktop')))==4 and not list(folder.iterdir())
+        surface.office_shortcuts()
+        assert not list(folder.iterdir())
+        surface.office_shortcuts(True,'writer')
+        surface.retire_auto_links()
+        assert [x.name for x in folder.iterdir()]==['evms-office-writer.desktop']
+        surface.office_shortcuts(True)
+        marker.unlink()
+        (folder/'evms-office-writer.desktop').write_text('custom')
+        surface.retire_auto_links()
+        assert len(list(folder.iterdir()))==4
+        assert surface.order({})==['start']
+        assert surface.order(dict(order=['4','start']))==['4','start']
+        print('PASS: manual desktop selection, stock backup and custom file protection')

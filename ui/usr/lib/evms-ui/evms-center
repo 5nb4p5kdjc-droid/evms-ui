@@ -689,13 +689,14 @@ def widgets():
         next_frame=GLib.timeout_add(notch_delay(island,t,count) if notch.get_visible() else 700,tick)
         return False
     if not surface.LAYOUT.exists():surface.commit(sleep=120,dock=True,calendar=True,storage=True,note=True)
-    # All four launchers are available immediately after signing into EVMS; never replace user files.
+    # Only the application menu is populated at sign-in.
     try:surface.desktop_icons()
     except (OSError,sp.SubprocessError) as err:print('Desktop-Symbole:',err,file=sys.stderr)
     try:surface.snip_launcher()
     except OSError as err:print(err,file=sys.stderr)
     try:
-        surface.office_shortcuts(on_desktop=True)
+        surface.office_shortcuts()
+        surface.retire_auto_links()
         surface.migrate_panel_office()
     except (OSError,ValueError) as err:print('EVMS Office-Verknüpfungen:',err,file=sys.stderr)
     channel.timer(current,lambda d: store(CONF,json.dumps(d,ensure_ascii=False)),wallpaper,screen.is_composited)
@@ -887,7 +888,8 @@ class Center(Gtk.Window):
         self.action("Heruntergeladenes ONLYOFFICE-DEB installieren …",self.install_office)
         self.note("Wähle für den Intel-Mac mit Debian 13 die Linux-Version im DEB-Format (amd64). Die Installation fragt nach Administratorrechten.")
         if active():
-            self.action("Symbole ins Anwendungsmenü und auf den Desktop legen",self.add_office_shortcuts)
+            for kind,name,*_ in surface.OFFICE_APPS:
+                self.action(name+" auf den Schreibtisch legen",lambda k=kind:self.add_office_shortcuts(k))
             self.note("Die Verknüpfungen verwenden eigene EVMS-Symbole. Vorhandene Dateien und Standardprogramme bleiben unverändert.")
         self.refresh_office()
         GLib.timeout_add_seconds(3,self.refresh_office)
@@ -1038,9 +1040,9 @@ class Center(Gtk.Window):
         if self.dialog("ONLYOFFICE Desktop Editors "+field("Version")+" installieren? Verwende nur ein Paket direkt von ONLYOFFICE. Im nächsten Schritt öffnet sich die Paketinstallation.",True):
             self.launch("gdebi-gtk",str(path))
 
-    def add_office_shortcuts(self):
+    def add_office_shortcuts(self,kind):
         if not active():raise ValueError("Bitte zuerst bei EVMS anmelden.")
-        num=surface.office_shortcuts(on_desktop=True)
+        num=surface.office_shortcuts(on_desktop=True,selected=kind)
         extra="\nDie drei Office-Symbole öffnen zuerst die Installationshilfe, bis ONLYOFFICE installiert ist." if not surface.office_command() else ""
         self.dialog(f"{num} neue Verknüpfung(en) angelegt. Bestehende Verknüpfungen wurden nicht überschrieben. Xfce fragt eventuell beim ersten Start nach Vertrauen."+extra)
 
