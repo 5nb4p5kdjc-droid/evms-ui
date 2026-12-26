@@ -531,6 +531,15 @@ def widgets():
         except (OSError,ValueError,sp.SubprocessError,GLib.Error) as err:
             print('EVMS-Fenster:',err,file=sys.stderr)
     threading.Thread(target=configure_frames,daemon=True).start()
+    def configure_browser_frames():
+        # A running browser owns its preferences. Recheck after it exits.
+        try:
+            if surface.browser_frames():GLib.timeout_add_seconds(8,start_browser_frames)
+        except (OSError,ValueError) as err:print('EVMS-Browserrahmen:',err,file=sys.stderr)
+    def start_browser_frames():
+        threading.Thread(target=configure_browser_frames,daemon=True).start()
+        return False
+    start_browser_frames()
     def refresh_ui():
         def probe():
             GLib.idle_add(activate_update,package_version())

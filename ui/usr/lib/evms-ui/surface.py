@@ -670,12 +670,95 @@ def frame_assets():
         for state in states:assets[part+'-'+state+'.xpm']=frame_xpm(part,state)
     return assets
 
+def firefox_title(raw):
+    import re
+    key=b'browser.tabs.inTitlebar'
+    entry=b'user_pref("browser.tabs.inTitlebar", 0);'
+    if key not in raw:return raw.rstrip(b'\n')+b'\n'+entry+b'\n'
+    return re.sub(rb'(?m)^user_pref\("browser\.tabs\.inTitlebar",\s*[012]\);$',entry,raw)
+
+def chrome_title(raw):
+    def unique(pairs):
+        obj=dict(pairs)
+        if len(obj)!=len(pairs):raise ValueError('duplicate browser setting')
+        return obj
+    obj=json.loads(raw,object_pairs_hook=unique)
+    if type(obj)!=dict:return raw
+    browser=obj.setdefault('browser',{})
+    if type(browser)!=dict or browser.get('custom_chrome_frame') is False:return raw
+    browser['custom_chrome_frame']=False
+    result=json.dumps(obj,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()
+    if json.loads(result)!=obj:raise ValueError('browser settings')
+    return result
+
+def title_profile(path,convert,busy):
+    # Only migrate an existing local profile, once. Never follow a link or
+    # replace a file changed while we were preparing the new preference.
+    import hashlib,tempfile
+    done=P/'native-frames'/hashlib.sha256(os.fsencode(path)).hexdigest()
+    if done.exists() or path.is_symlink() or not path.is_file():return False
+    if busy():return True
+    stat=path.stat()
+    if stat.st_uid!=os.getuid() or stat.st_nlink!=1 or not 0<stat.st_size<16777216:return False
+    raw=path.read_bytes()
+    new=convert(raw)
+    if new!=raw:
+        with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as out:
+            tmp=Path(out.name)
+            try:
+                out.write(new)
+                out.flush()
+                os.fsync(out.fileno())
+                if path.is_symlink() or not os.path.samestat(stat,path.stat()) or path.read_bytes()!=raw or busy():return True
+                os.replace(tmp,path)
+            finally:tmp.unlink(missing_ok=True)
+    glass.write(done,'1')
+    return False
+
+def browser_frames():
+    import configparser,fcntl,re
+    retry=False
+    for name in ('google-chrome','chromium','google-chrome-beta','google-chrome-unstable'):
+        root=P/name
+        if not root.is_dir() or root.is_symlink():continue
+        for profile in root.iterdir():
+            if profile.is_symlink() or not re.fullmatch(r'Default|Profile [0-9]+',profile.name):continue
+            try:
+                retry|=title_profile(profile/'Preferences',chrome_title,
+                                     lambda:os.path.lexists(root/'SingletonLock'))
+            except (OSError,ValueError,RecursionError):continue
+    for root in (Path.home()/'.mozilla/firefox',P/'mozilla/firefox'):
+        ini=root/'profiles.ini'
+        if not ini.is_file() or ini.is_symlink() or root.resolve()!=root:continue
+        cfg=configparser.ConfigParser(interpolation=None)
+        try:cfg.read(ini,encoding='utf-8')
+        except (ValueError,configparser.Error):continue
+        defaults={cfg.get(k,'Default',fallback='') for k in cfg if k.startswith('Install')}
+        for section in cfg:
+            if not section.startswith('Profile') or cfg.get(section,'IsRelative',fallback='')!='1':continue
+            name=cfg.get(section,'Path',fallback='')
+            if not name or Path(name).name!=name or name in ('.','..'):continue
+            if name not in defaults and cfg.get(section,'Default',fallback='')!='1':continue
+            profile=root/name
+            if profile.is_symlink() or not (profile/'prefs.js').is_file():continue
+            try:
+                override=profile/'user.js'
+                if override.is_symlink() or (override.exists() and b'browser.tabs.inTitlebar' in override.read_bytes()):continue
+                if os.path.lexists(profile/'lock'):
+                    retry=True
+                    continue
+                with open(profile/'.parentlock','ab',opener=lambda p,f:os.open(p,f|os.O_NOFOLLOW,0o600)) as lock:
+                    fcntl.lockf(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    retry|=title_profile(profile/'prefs.js',firefox_title,lambda:os.path.lexists(profile/'lock'))
+            except BlockingIOError:retry=True
+            except OSError:continue
+    return retry
+
 def install_frames():
     folder=Path(GLib.get_user_data_dir())/'themes'/FRAME_NAME/'xfwm4'
     if not (folder/'themerc').is_file():
         for filename,content in reversed(list(frame_assets().items())):
             glass.write(folder/filename,content)
-    install_headerbars()
     for channel_name,prop,kind,value in (
         ('xfwm4','theme','string',FRAME_NAME),
         ('xfwm4','button_layout','string','O|HMC'),
@@ -688,6 +771,7 @@ def install_frames():
         path='/general/'+prop if channel_name=='xfwm4' else '/'+prop
         sp.run(['/usr/bin/xfconf-query','-c',channel_name,'-p',path,'-n','-t',kind,'-s',value],
                check=True,timeout=4,capture_output=True)
+    install_headerbars()
 
 def desktop_icons():
     # The EVMS session has a private Xfconf profile. Leave trash, volumes,
@@ -2148,7 +2232,7 @@ class Dock:
         return False
     def activate(self,task,select=False):
         tm=Gtk.get_current_event_time()
-        if not select and task.is_active():task.minimize()
+        if not select and task.is_active() and not task.is_minimized():task.minimize()
         else:
             ws=task.get_workspace()
             if ws and ws!=self.screen.get_active_workspace():ws.activate(tm)
@@ -2212,7 +2296,7 @@ class Dock:
                 else:windows=[x for x in windows if x in live]
                 if len(windows)>1:
                     GLib.idle_add(self.choose_windows,windows)
-                elif windows:self.activate(windows[0],select=True)
+                elif windows:self.activate(windows[0])
                 elif i>=len(self.ids):return True
                 elif browser in BROWSERS and item:
                     if time.monotonic()>=self.opening_until.get(browser,0):
