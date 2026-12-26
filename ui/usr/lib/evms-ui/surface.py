@@ -2232,7 +2232,7 @@ class Dock:
         return False
     def activate(self,task,select=False):
         tm=Gtk.get_current_event_time()
-        if not select and task.is_active() and not task.is_minimized():task.minimize()
+        if not select and task.is_active():task.minimize()
         else:
             ws=task.get_workspace()
             if ws and ws!=self.screen.get_active_workspace():ws.activate(tm)
@@ -2296,7 +2296,7 @@ class Dock:
                 else:windows=[x for x in windows if x in live]
                 if len(windows)>1:
                     GLib.idle_add(self.choose_windows,windows)
-                elif windows:self.activate(windows[0])
+                elif windows:self.activate(windows[0],select=True)
                 elif i>=len(self.ids):return True
                 elif browser in BROWSERS and item:
                     if time.monotonic()>=self.opening_until.get(browser,0):

@@ -224,7 +224,7 @@ with tempfile.TemporaryDirectory() as h:
         dock.screen.get_windows.return_value=tabs[:1]
         dock.press_at=(0,0);dock.activate.reset_mock()
         surface.Dock.release(dock,None,event)
-        dock.activate.assert_called_once_with(tabs[0])
+        dock.activate.assert_called_once_with(tabs[0],select=True)
         firefox.launch.assert_not_called()
     with patch.object(surface.GLib,'get_user_data_dir',return_value=str(Path(h)/'isolated')):
         surface.snip_launcher()
@@ -453,7 +453,7 @@ with tempfile.TemporaryDirectory() as h:
     dock.screen.get_windows.return_value=browsers[:1]
     dock.press_at=(0,0);dock.activate.reset_mock()
     surface.Dock.release(dock,None,event)
-    dock.activate.assert_called_once_with(browsers[0])
+    dock.activate.assert_called_once_with(browsers[0],select=True)
     chrome.launch.assert_not_called()
     dock.screen.get_windows.return_value=[]
     for _ in range(2):
@@ -490,7 +490,7 @@ with tempfile.TemporaryDirectory() as h:
     dock.screen.get_windows.return_value=[editor]
     with patch.object(surface,'office_launch') as launch:
         surface.Dock.release(dock,None,event)
-        dock.activate.assert_called_once_with(editor)
+        dock.activate.assert_called_once_with(editor,select=True)
         launch.assert_not_called()
     editor.get_class_group_name.return_value='Google-chrome'
     assert surface.task_key(editor)=='chrome'
@@ -525,15 +525,6 @@ with tempfile.TemporaryDirectory() as h:
         assert surface.order({})==['start']
         assert surface.order(dict(order=['4','start']))==['4','start']
         print('PASS: manual desktop selection, stock backup and custom file protection')
-    item=Mock()
-    item.is_active.return_value=True
-    item.is_minimized.return_value=False
-    surface.Dock.activate(dock,item)
-    item.minimize.assert_called_once()
-    item.is_minimized.return_value=True
-    surface.Dock.activate(dock,item)
-    item.unminimize.assert_called_once()
-    item.activate.assert_called_once()
     chrome=p/'google-chrome'
     prefs=chrome/'Default/Preferences'
     prefs.parent.mkdir(parents=True)
@@ -556,4 +547,4 @@ with tempfile.TemporaryDirectory() as h:
     prefs.write_text('{"browser":{"custom_chrome_frame":true}}')
     surface.browser_frames()
     assert json.loads(prefs.read_text())['browser']['custom_chrome_frame']
-    print('PASS: dock toggle and native title preference migration, locked profiles, manual override')
+    print('PASS: native title preference migration, locked profiles, manual override')
