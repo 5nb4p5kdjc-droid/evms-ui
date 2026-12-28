@@ -950,6 +950,8 @@ def widgets():
     # Only the application menu is populated at sign-in.
     try:surface.desktop_icons()
     except (OSError,sp.SubprocessError) as err:print('Desktop-Symbole:',err,file=sys.stderr)
+    try:printer_launcher()
+    except OSError as err:print(err,file=sys.stderr)
     try:surface.snip_launcher()
     except OSError as err:print(err,file=sys.stderr)
     try:
@@ -965,6 +967,409 @@ def widgets():
     GLib.timeout_add_seconds(5,sync)
     GLib.timeout_add_seconds(12,remove_libre,None,True)
     Gtk.main()
+
+# Local printing and scanning. All device operations run outside GTK's main loop.
+PRINT_PACKAGES=('cups','cups-client','sane-utils','sane-airscan','avahi-daemon','system-config-printer')
+
+def printer_launcher():
+    directory=Path(GLib.get_user_data_dir())/'applications'
+    directory.mkdir(parents=True,exist_ok=True)
+    try:
+        with (directory/'evms-printer.desktop').open('x') as out:
+            out.write("""[Desktop Entry]
+Type=Application
+Name=EVMS Druckercenter
+GenericName=Drucker und Scanner
+Keywords=Drucker;Scanner;Kopieren;Wartung;WLAN;
+Exec=/usr/bin/evms-center --printers
+Icon=printer
+Terminal=false
+Categories=Settings;HardwareSettings;Printing;
+""")
+    except FileExistsError:pass
+
+def print_run(*args,timeout=18,out=None):
+    cmd='/usr/bin/'+args[0]
+    if not Path(cmd).is_file():
+        raise ValueError('Komponente fehlt: '+args[0]+'. Öffne „Wartung“ und wähle „Komponenten installieren“.')
+    result=sp.run([cmd,*args[1:]],env=dict(os.environ,LC_ALL='C.UTF-8',LANGUAGE='C'),
+                  timeout=timeout,stdin=sp.DEVNULL,stderr=sp.PIPE,stdout=out or sp.PIPE)
+    if result.returncode:
+        raise ValueError(result.stderr.decode(errors='replace').strip()[-320:] or 'Vorgang abgebrochen oder Gerät nicht erreichbar.')
+    return (result.stdout or b'').decode(errors='replace').strip()
+
+def printer_rows(data):
+    return {row.split()[0]:row.split()[0] for row in data.splitlines()
+            if row.split() and not row.startswith((' ','-')) and ':' not in row.split()[0]}
+
+def scanner_rows(data):
+    rows={}
+    for line in data.splitlines():
+        key,sep,label=line.partition('\t')
+        if sep and key and not key.startswith(('v4l:','v4l2:','test:')):
+            rows[key]=(label.strip() or key)+' · '+key.split(':')[0]
+    return rows
+
+def printer_url(uri):
+    # Only open a local device explicitly selected by the user. Never send
+    # credentials, ports or paths extracted from a queue to a browser.
+    import ipaddress,urllib.parse
+    try:
+        parsed=urllib.parse.urlsplit(uri)
+        host=parsed.hostname or ''
+        if parsed.scheme not in ('ipp','ipps','socket','lpd','http','https') or parsed.username is not None:return
+        if not re.fullmatch(r'[a-z0-9][a-z0-9.-]*\.local',host):
+            ip=ipaddress.IPv4Address(host)
+            if not any(ip in ipaddress.ip_network(net) for net in ('10.0.0.0/8','192.168.0.0/16','172.16.0.0/12')):return
+        return ('https://' if parsed.scheme in ('ipps','https') else 'http://')+host+'/'
+    except ValueError:return
+
+def scan_page(scanner,dpi,mode,path):
+    if not scanner:raise ValueError('Bitte zuerst einen Scanner auswählen.')
+    args=['scanimage','--device-name='+scanner,'--format=png']
+    if dpi!='Auto':args+=['--resolution',dpi]
+    if mode!='Auto':args+=['--mode',{'Farbe':'Color','Graustufen':'Gray'}[mode]]
+    with path.open('wb') as stream:print_run(*args,timeout=180,out=stream)
+    if not GdkPixbuf.Pixbuf.get_file_info(str(path))[0]:raise ValueError('Der Scanner hat kein Bild geliefert.')
+
+def send_page(printer,path,count):
+    if not printer or not 1<=count<=99:raise ValueError('Drucker und Kopienzahl prüfen.')
+    return print_run('lp','-d',printer,'-n',str(count),'-o','fit-to-page','--',str(path),timeout=60)
+
+def save_page(page,target):
+    # Replace atomically only after the conversion succeeded.
+    with tempfile.NamedTemporaryFile(dir=target.parent,delete=False) as out:
+        tmp=Path(out.name)
+    try:
+        kind=target.suffix.lower()
+        if kind=='.pdf':
+            pix=cairo.ImageSurface.create_from_png(str(page))
+            w,h=pix.get_width(),pix.get_height()
+            W,H=(595,842) if w<=h else (842,595)
+            pdf=cairo.PDFSurface(str(tmp),W,H)
+            ctx=cairo.Context(pdf)
+            scale=min(W/w,H/h)
+            ctx.translate((W-w*scale)/2,(H-h*scale)/2)
+            ctx.scale(scale,scale)
+            ctx.set_source_surface(pix,0,0)
+            ctx.paint();ctx.show_page();pdf.finish()
+        elif kind in ('.jpg','.jpeg'):
+            GdkPixbuf.Pixbuf.new_from_file(str(page)).savev(str(tmp),'jpeg',['quality'],['94'])
+        elif kind=='.png':
+            import shutil
+            shutil.copyfile(page,tmp)
+        else:raise ValueError('Als Dateiendung .pdf, .png oder .jpg wählen.')
+        os.replace(tmp,target)
+    finally:tmp.unlink(missing_ok=True)
+
+def printer_test(path):
+    pdf=cairo.PDFSurface(str(path),595,842)
+    c=cairo.Context(pdf)
+    c.set_font_size(24);c.move_to(48,85);c.show_text('EVMS   /   Drucktest')
+    c.set_font_size(12);c.move_to(48,113);c.show_text(time.strftime('%d.%m.%Y   %H:%M'))
+    for i,(name,rgb) in enumerate(zip(('Cyan','Magenta','Gelb','Schwarz'),((0,1,1),(1,0,1),(1,1,0),(0,0,0)))):
+        y=168+i*74
+        c.set_source_rgb(0,0,0);c.move_to(48,y);c.show_text(name)
+        for k in range(10):
+            c.set_source_rgb(*(1-(1-v)*(k+1)/10 for v in rgb))
+            c.rectangle(48+k*50,y+9,47,37);c.fill()
+    c.set_source_rgb(0,0,0)
+    for i in range(10):
+        c.set_line_width((i+1)/5);c.move_to(48,493+i*14);c.line_to(545,493+i*14);c.stroke()
+    c.show_page();pdf.finish()
+
+PRINT_STYLE=b"""
+#evmsprint {background: transparent; color: white;}
+#evmsprint headerbar {background: linear-gradient(120deg,#20364f,#31587a); color:white; border:0;}
+#evmsprint label {color:#f4faff;text-shadow:none;}
+#evmsprint .sheet {background-color:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.27);border-radius:18px;padding:14px;}
+#evmsprint button {background:rgba(255,255,255,.13);color:white;box-shadow:none;text-shadow:none;border:1px solid rgba(255,255,255,.25);border-radius:11px;padding:8px 11px;}
+#evmsprint button:hover {background:rgba(150,216,255,.32);}
+#evmsprint button:checked,#evmsprint .primary {background:linear-gradient(125deg,#086da6,#2059ab);border-color:#82c5fc;}
+#evmsprint button:disabled {opacity:.48;}
+#evmsprint combobox cellview {color:white;}
+#evmsprint menu, #evmsprint menuitem {background-color:#223851;color:white;}
+#evmsprint menuitem:hover {background-color:#226da7;}
+#evmsprint .hint {color:#d5e7f6;}
+#evmsprint .title {font-size:16px;font-weight:bold;}
+"""
+
+class PrintCenter(Gtk.Window):
+    def __init__(self):
+        super().__init__(title='EVMS · Druckercenter')
+        self.set_name('evmsprint')
+        self.set_default_size(710,540)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_icon_name('printer')
+        screen=self.get_screen()
+        if screen.get_rgba_visual():self.set_visual(screen.get_rgba_visual())
+        self.set_app_paintable(True)
+        self.connect('draw',self.glass)
+        self.css=Gtk.CssProvider();self.css.load_from_data(PRINT_STYLE)
+        Gtk.StyleContext.add_provider_for_screen(screen,self.css,Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        head=Gtk.HeaderBar(title='Druckercenter',show_close_button=True)
+        self.set_titlebar(head)
+        self.busy=False
+        self.unsaved=False
+        self.temp=tempfile.TemporaryDirectory(prefix='evms-scan-')
+        self.page=Path(self.temp.name)/'scan.png'
+        self.connect('delete-event',self.closing)
+        self.connect('destroy',lambda *_:self.temp.cleanup())
+        root=self.box();root.set_border_width(18);self.add(root)
+        self.body=self.box();root.pack_start(self.body,True,True,0)
+        devices=self.box(True,True);self.body.add(devices)
+        self.printer=Gtk.ComboBoxText();self.scanner=Gtk.ComboBoxText()
+        for title,combo in [('Drucker',self.printer),('Scanner',self.scanner)]:
+            col=self.box();devices.pack_start(col,True,True,0)
+            col.add(self.label(title,'title'))
+            for cell in combo.get_cells():cell.set_property('ellipsize',Pango.EllipsizeMode.END);cell.set_property('max-width-chars',25)
+            col.add(combo)
+        devices.pack_end(self.button('Neu suchen',self.discover),False,False,0)
+        self.stack=Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE,transition_duration=150)
+        switch=Gtk.StackSwitcher(stack=self.stack,halign=Gtk.Align.CENTER)
+        self.body.add(switch);self.body.pack_start(self.stack,True,True,0)
+        work=self.box(True,True);self.stack.add_titled(work,'scan','Scannen & Kopieren')
+        controls=self.box();work.pack_start(controls,True,True,0)
+        self.mode=self.choice(['Auto','Farbe','Graustufen'])
+        self.dpi=self.choice(['Auto','150','300','600'])
+        self.count=Gtk.SpinButton.new_with_range(1,99,1)
+        for title,widget in [('Farbmodus',self.mode),('Auflösung (dpi)',self.dpi),('Kopien',self.count)]:
+            row=self.box(True);row.pack_start(self.label(title),True,True,0);row.add(widget);controls.add(row)
+        self.scanbtn=self.button('Seite scannen',lambda:self.scan(False),True)
+        self.copybtn=self.button('Direkt kopieren',lambda:self.scan(True))
+        controls.add(self.scanbtn);controls.add(self.copybtn)
+        preview=self.box();work.pack_start(preview,True,True,0)
+        self.image=Gtk.Image.new_from_icon_name('scanner',Gtk.IconSize.DIALOG)
+        preview.pack_start(self.image,True,True,0)
+        self.savebtn=self.button('Scan speichern …',self.save)
+        preview.add(self.savebtn)
+        printing=self.box(False,True);self.stack.add_titled(printing,'print','Drucken')
+        printing.add(self.label('Dokument oder Foto','title'))
+        printing.add(self.label('PDF, PNG oder JPEG auswählen und einmal drucken.','hint'))
+        self.filebtn=self.button('Datei auswählen und drucken …',self.print_file,True)
+        printing.add(self.filebtn)
+        self.statebtn=self.button('Druckerstatus und offene Aufträge',self.queue)
+        printing.add(self.statebtn)
+        printing.add(self.button('Druckaufträge verwalten',lambda:self.open('http://localhost:631/jobs/')))
+        service=self.box(False,True);self.stack.add_titled(service,'care','Wartung')
+        self.info=self.label('Drucker und Scanner im selben WLAN einschalten.','hint')
+        service.add(self.info)
+        row=self.box(True);service.add(row)
+        self.testbtn=self.button('Testseite drucken',self.test)
+        self.webbtn=self.button('Gerätewartung …',self.web)
+        for btn in (self.testbtn,self.webbtn,self.button('Drucker einrichten',self.setup)):row.add(btn)
+        service.add(self.label('Gerätespezifische Funktionen wie Tintenstand und Druckkopfreinigung findest du je nach Modell auf der Seite des Druckers.','hint'))
+        service.add(self.button('Druck- und Scankomponenten installieren …',self.install))
+        self.status=self.label('Bereit','hint')
+        self.status.set_lines(3);self.status.set_ellipsize(Pango.EllipsizeMode.END)
+        root.add(self.status)
+        self.printer.connect('changed',self.buttons);self.scanner.connect('changed',self.buttons)
+        self.buttons()
+        self.show_all()
+        self.discover()
+
+    def glass(self,w,c):
+        surface.fresh(c)
+        grad=cairo.LinearGradient(0,0,w.get_allocated_width(),w.get_allocated_height())
+        for stop,rgb in [(0,(.09,.16,.29)),(.56,(.12,.28,.39)),(1,(.11,.14,.26))]:
+            grad.add_color_stop_rgba(stop,*rgb,.87 if w.get_screen().is_composited() else 1)
+        c.set_source(grad);c.paint()
+        return False
+
+    def box(self,row=False,card=False):
+        box=Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL if row else Gtk.Orientation.VERTICAL,spacing=10)
+        if card:box.get_style_context().add_class('sheet')
+        return box
+
+    def label(self,value,style=None):
+        label=Gtk.Label(label=value,xalign=0,wrap=True,max_width_chars=68)
+        if style:label.get_style_context().add_class(style)
+        return label
+
+    def button(self,title,fn,primary=False):
+        btn=Gtk.Button(label=title)
+        if primary:btn.get_style_context().add_class('primary')
+        def click(*_):
+            try:fn()
+            except (OSError,ValueError,GLib.Error) as err:self.say(str(err))
+        btn.connect('clicked',click)
+        return btn
+
+    def choice(self,options):
+        cb=Gtk.ComboBoxText()
+        for value in options:cb.append_text(value)
+        cb.set_active(0)
+        return cb
+
+    def say(self,msg):
+        self.status.set_text(msg);self.status.set_tooltip_text(msg)
+
+    def closing(self,*_):
+        if self.busy:self.say('Bitte warte, bis der laufende Vorgang abgeschlossen ist.')
+        return self.busy or not self.discard()
+
+    def discard(self):
+        if not self.unsaved:return True
+        dlg=Gtk.MessageDialog(transient_for=self,modal=True,text='Ungespeicherten Scan verwerfen?',
+            message_type=Gtk.MessageType.QUESTION,buttons=Gtk.ButtonsType.NONE)
+        dlg.add_button('Zurück',Gtk.ResponseType.CANCEL)
+        dlg.add_button('Verwerfen',Gtk.ResponseType.OK)
+        dlg.set_default_response(Gtk.ResponseType.CANCEL)
+        answer=dlg.run();dlg.destroy()
+        return answer==Gtk.ResponseType.OK
+
+    def buttons(self,*_):
+        printer=bool(self.printer.get_active_id())
+        scanner=bool(self.scanner.get_active_id())
+        for btn in (self.filebtn,self.testbtn,self.statebtn):btn.set_sensitive(printer)
+        self.scanbtn.set_sensitive(scanner)
+        self.copybtn.set_sensitive(scanner and printer)
+        self.savebtn.set_sensitive(self.page.exists())
+
+    def work(self,msg,task,done):
+        import threading
+        if self.busy:return
+        self.busy=True;self.body.set_sensitive(False);self.say(msg)
+        def finish(result,error):
+            self.busy=False;self.body.set_sensitive(True)
+            try:
+                if error:self.say(error)
+                else:done(result)
+            except Exception as err:self.say(str(err))
+            self.buttons()
+            return False
+        def run():
+            try:result=task()
+            except sp.TimeoutExpired:GLib.idle_add(finish,None,'Zeitüberschreitung. Gerät und WLAN prüfen.')
+            except Exception as err:GLib.idle_add(finish,None,str(err) or 'Vorgang fehlgeschlagen.')
+            else:GLib.idle_add(finish,result,None)
+        threading.Thread(target=run,daemon=True).start()
+
+    def discover(self):
+        def find():
+            errors=[];printers={};scanners={}
+            try:printers=printer_rows(print_run('lpstat','-e'))
+            except (OSError,ValueError,sp.TimeoutExpired) as e:errors.append(str(e))
+            try:scanners=scanner_rows(print_run('scanimage','-f','%d\t%v %m%n',timeout=35))
+            except (OSError,ValueError,sp.TimeoutExpired) as e:errors.append(str(e))
+            return printers,scanners,errors
+        def found(data):
+            printers,scanners,errors=data
+            for combo,rows in ((self.printer,printers),(self.scanner,scanners)):
+                old=combo.get_active_id()
+                combo.remove_all()
+                for key,name in rows.items():combo.append(key,name)
+                if old in rows:combo.set_active_id(old)
+                elif rows:combo.set_active(0)
+                else:combo.append_text('Kein Gerät gefunden');combo.set_active(0)
+            self.info.set_text(' • '.join(errors)[:260] or 'Geräte im selben WLAN einschalten. Nach der Einrichtung „Neu suchen“ wählen.')
+            self.say(f'{len(printers)} Drucker · {len(scanners)} Scanner'+('  —  Fehlende Geräte? Unter „Wartung“ einrichten.' if not printers or not scanners else ''))
+        self.work('Suche Drucker und Scanner im Netzwerk …',find,found)
+
+    def scan(self,copy):
+        if not copy and not self.discard():return
+        scanner=self.scanner.get_active_id();printer=self.printer.get_active_id()
+        dpi=self.dpi.get_active_text();mode=self.mode.get_active_text();count=self.count.get_value_as_int()
+        def start():
+            path=self.page.with_name('next.png')
+            try:
+                scan_page(scanner,dpi,mode,path)
+                if copy:return send_page(printer,path,count)
+                preview=GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path),220,175,True)
+                os.replace(path,self.page)
+                return preview
+            finally:path.unlink(missing_ok=True)
+        def done(result):
+            if copy:self.say('Kopierauftrag übermittelt. '+result)
+            else:
+                self.unsaved=True
+                self.image.set_from_pixbuf(result)
+                self.say('Vorschau bereit. Speichere den Scan vor dem nächsten Scan oder dem Schließen.')
+        self.work('Scanne Vorlage …',start,done)
+
+    def file(self,save):
+        dlg=Gtk.FileChooserDialog(title='Scan speichern' if save else 'Datei drucken',transient_for=self,modal=True,
+            action=Gtk.FileChooserAction.SAVE if save else Gtk.FileChooserAction.OPEN)
+        dlg.add_buttons('Abbrechen',Gtk.ResponseType.CANCEL,'Speichern' if save else 'Drucken',Gtk.ResponseType.OK)
+        if save:
+            dlg.set_do_overwrite_confirmation(True)
+            dlg.set_current_name(time.strftime('Scan-%Y-%m-%d-%H%M%S.pdf'))
+            dlg.set_extra_widget(Gtk.Label(label='Dateiendung wählen: .pdf, .png oder .jpg',visible=True))
+        else:
+            filt=Gtk.FileFilter();filt.set_name('PDF und Bilder')
+            for mime in ('application/pdf','image/png','image/jpeg'):filt.add_mime_type(mime)
+            dlg.add_filter(filt)
+        try:
+            if dlg.run()==Gtk.ResponseType.OK and dlg.get_filename():return Path(dlg.get_filename())
+        finally:dlg.destroy()
+
+    def save(self):
+        target=self.file(True)
+        def saved(_):
+            self.unsaved=False
+            self.say('Gespeichert: '+str(target))
+        if target:self.work('Speichere …',lambda:save_page(self.page,target),saved)
+
+    def print_file(self):
+        path=self.file(False);printer=self.printer.get_active_id()
+        if path:self.work('Sende Druckauftrag …',lambda:send_page(printer,path,1),self.say)
+
+    def test(self):
+        printer=self.printer.get_active_id()
+        def start():
+            path=self.page.with_name('test.pdf')
+            printer_test(path)
+            return send_page(printer,path,1)
+        self.work('Sende Testseite …',start,self.say)
+
+    def open(self,url):
+        Gtk.show_uri_on_window(self,url,Gtk.get_current_event_time())
+
+    def queue(self):
+        printer=self.printer.get_active_id()
+        def read():
+            state=print_run('lpstat','-p',printer)
+            jobs=print_run('lpstat','-o',printer).splitlines()
+            title='Angehalten' if 'disabled' in state else 'Druckt' if 'now printing' in state else 'Bereit' if 'idle' in state else state
+            return title+' · Offene Aufträge: '+str(len(jobs))+'\n'+state
+        self.work('Lese Warteschlange …',read,self.say)
+
+    def web(self):
+        printer=self.printer.get_active_id()
+        def lookup():
+            if not printer:return None
+            try:return printer_url(print_run('lpstat','-v',printer).rsplit(' ',1)[-1])
+            except (ValueError,OSError):return None
+        def show(url):
+            dlg=Gtk.Dialog(title='WLAN-Drucker',transient_for=self,modal=True)
+            dlg.add_buttons('Abbrechen',Gtk.ResponseType.CANCEL,'Öffnen',Gtk.ResponseType.OK)
+            entry=Gtk.Entry(placeholder_text='z. B. 192.168.1.25')
+            if url:entry.set_text(url.split('/')[2])
+            box=dlg.get_content_area();box.set_border_width(18);box.set_spacing(12)
+            box.add(Gtk.Label(label='Lokale IP-Adresse des Druckers eingeben.'));box.add(entry);dlg.show_all()
+            try:
+                if dlg.run()==Gtk.ResponseType.OK:
+                    address=url if url and entry.get_text().strip()==url.split('/')[2] else printer_url('http://'+entry.get_text().strip())
+                    if not address:raise ValueError('Bitte eine lokale IPv4-Adresse eingeben.')
+                    self.open(address)
+            finally:dlg.destroy()
+        self.work('Suche Geräteadresse …',lookup,show)
+
+    def setup(self):
+        if Path('/usr/bin/system-config-printer').exists():sp.Popen(['/usr/bin/system-config-printer'])
+        else:self.open('http://localhost:631/admin/')
+
+    def install(self):
+        msg=Gtk.MessageDialog(transient_for=self,modal=True,text='Drucken und Scannen einrichten?',
+            message_type=Gtk.MessageType.QUESTION,buttons=Gtk.ButtonsType.OK_CANCEL)
+        msg.format_secondary_text('Debian installiert die folgenden Pakete und nötige Abhängigkeiten für alle Benutzer. Netzwerkdienste können gestartet werden.\n\n'+', '.join(PRINT_PACKAGES))
+        msg.set_default_response(Gtk.ResponseType.CANCEL)
+        answer=msg.run();msg.destroy()
+        if answer!=Gtk.ResponseType.OK:return
+        def start():
+            return print_run('pkexec','/usr/bin/apt-get','--no-remove','--no-upgrade','-y','install',*PRINT_PACKAGES,timeout=900)
+        self.work('Installiere Druck- und Scankomponenten …',start,lambda _:self.discover())
+
 
 class Center(Gtk.Window):
     def __init__(self):
@@ -1049,6 +1454,9 @@ class Center(Gtk.Window):
         self.note("Bei einem Verbindungsfehler bleibt die letzte Version aktiv. Deine Notizen und Bilder bleiben lokal.")
         self.office_page()
         self.software_page()
+        self.page('Drucker')
+        self.note('WLAN-Drucker und Scanner · Drucken, Scannen, Kopieren und Wartung')
+        self.action('Druckercenter öffnen',lambda:self.launch('/usr/bin/evms-center','--printers'))
         self.show_all()
 
     def power_settings(self):
@@ -1921,6 +2329,10 @@ if __name__=="__main__":
         if active():surface.system_package_prepare()
     elif sys.argv[1:] in (["--software-check"],["--software-check","--now"]):
         if active():surface.software_check("--now" in sys.argv)
+    elif sys.argv[1:]==['--printers']:
+        window=PrintCenter()
+        window.connect('destroy',Gtk.main_quit)
+        Gtk.main()
     elif sys.argv[1:]==["--office-notes"]:open_notes()
     elif len(sys.argv)==3 and sys.argv[1]=="--office-launch" and sys.argv[2] in {a[0] for a in surface.OFFICE_APPS}:
         if sys.argv[2]=="note":open_notes()

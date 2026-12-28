@@ -78,7 +78,58 @@ with tempfile.TemporaryDirectory() as h:
         assert all(call.args[0]=='xfce4-screensaver' for call in setting.call_args_list[3:])
         assert spawn.call_args.args[0]==['/usr/bin/xfce4-screensaver']
     print('PASS: safe screen-only profile, power key guard, optional suspend, lock-first, fallback, no unattended root')
-    center=api['Center']();assert center.tabs.get_n_pages()==8;center.tabs.set_current_page(6)
+    center=api['Center']();assert center.tabs.get_n_pages()==9;center.tabs.set_current_page(6)
+    # Exercise the actual printer window under Xvfb without contacting hardware.
+    assert center.tabs.get_tab_label_text(center.tabs.get_nth_page(8))=='Drucker'
+    with patch.object(surface.GLib,'get_user_data_dir',return_value=str(Path(h)/'menu')):
+        api['printer_launcher']()
+        subprocess.run(['desktop-file-validate',str(Path(h)/'menu/applications/evms-printer.desktop')],check=True)
+    envprint=api['scan_page'].__globals__
+    with patch.object(api['PrintCenter'],'discover'):
+        printerwin=api['PrintCenter']()
+    assert not printerwin.copybtn.get_sensitive()
+    def immediate(msg,task,done):
+        done(task())
+        printerwin.buttons()
+    printerwin.work=immediate
+    printcalls=[]
+    def device(*args,**kwargs):
+        printcalls.append(args)
+        if args[0]=='lpstat':return 'WLAN_Office'
+        if args[:2]==('scanimage','-f'):return 'airscan:e0:Office\tWLAN Office'
+        if args[0]=='scanimage':
+            cairo.ImageSurface(cairo.FORMAT_RGB24,80,40).write_to_png(kwargs['out'])
+            return ''
+        assert args[0]=='lp'
+        return 'WLAN_Office-1'
+    with patch.dict(envprint,print_run=device):
+        printerwin.discover()
+        assert printerwin.copybtn.get_sensitive()
+        printerwin.scan(False)
+        assert printerwin.unsaved and printerwin.savebtn.get_sensitive()
+        assert not any(cmd[0]=='lp' for cmd in printcalls)
+        printerwin.count.set_value(3)
+        printerwin.scan(True)
+        assert printcalls[-1][:5]==('lp','-d','WLAN_Office','-n','3')
+        printerwin.test()
+        assert printcalls[-1][-1].endswith('test.pdf')
+        for ext,header in [('pdf',b'%PDF'),('jpg',b'\xff\xd8'),('png',b'\x89PNG')]:
+            target=Path(h)/('scan.'+ext)
+            api['save_page'](printerwin.page,target)
+            assert target.read_bytes().startswith(header)
+        with patch.object(Gtk.MessageDialog,'run',return_value=Gtk.ResponseType.CANCEL):
+            assert printerwin.closing()
+            printerwin.install()
+            assert printcalls[-1][0]=='lp'
+    with patch.dict(envprint,print_run=lambda *a,**kw:''):
+        printerwin.discover()
+        assert not printerwin.copybtn.get_sensitive()
+    printerwin.destroy()
+    assert api['printer_url']('ipp://192.168.10.11:631/ipp/print')=='http://192.168.10.11/'
+    assert api['printer_url']('ipps://office.local:631/printer')=='https://office.local/'
+    for uri in ('http://example.org','ipp://localhost','ipp://127.0.0.1','socket://user@192.168.1.1','file:///etc/hosts'):
+        assert not api['printer_url'](uri)
+    print('PASS: printer center, copies, scan preview, PDF, JPEG, PNG, status gating and setup cancellation')
     assert center.tabs.get_tab_label_text(center.tabs.get_nth_page(center.office_index))=='Office'
     with patch.object(surface,'office_command',return_value=None),patch.object(surface.GLib,'get_user_data_dir',return_value=str(Path(h)/'menu')),patch.object(surface.GLib,'get_user_special_dir',return_value=str(Path(h)/'Desktop')):
         center.refresh_office();assert center.note_button.get_sensitive() and not any(b.get_sensitive() for b in center.office_buttons)

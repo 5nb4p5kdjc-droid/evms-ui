@@ -3077,7 +3077,7 @@ class Dock:
             task.activate(tm)
     def press(self,w,e):
         if e.button==3:
-            actions=[('Schreibtisch anzeigen',self.show_desktop),('EVMS-Schere · Bildschirmausschnitt',lambda:GLib.timeout_add(260,snip)),('EVMS-Zentrale',settings),('Alle Anwendungen',lambda:launcher(self)),('EVMS Office',office_menu)]
+            actions=[('Schreibtisch anzeigen',self.show_desktop),('EVMS-Schere · Bildschirmausschnitt',lambda:GLib.timeout_add(260,snip)),('EVMS-Zentrale',settings),('Alle Anwendungen',lambda:launcher(self)),('EVMS Office',office_menu),('Druckercenter',lambda:sp.Popen(['/usr/bin/evms-center','--printers']))]
             active=self.screen.get_active_window()
             if active and active.is_fullscreen():
                 actions.insert(0,('Vollbild beenden',lambda:active.set_fullscreen(False)))
