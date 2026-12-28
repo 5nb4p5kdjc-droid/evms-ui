@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory() as h:
         result=subprocess.check_output(['/usr/bin/python3','-I',str(entry),'--office-launch',kind],env=env,text=True,timeout=5)
         assert result.strip()=='--new:'+flag
     assert api['libre_packages']('ii libreoffice-writer\nii onlyoffice-desktopeditors\nrc libreoffice-core:amd64\nii libobasis24.2-calc\nii libreofficefoo\nii --force-all')==['libobasis24.2-calc','libreoffice-core:amd64','libreoffice-writer']
-    with patch.object(subprocess,'Popen') as launch,patch.object(Gtk,'MessageDialog') as dialog,patch.dict(api['remove_libre'].__globals__,libre_plan=lambda:[['/usr/bin/dpkg','--purge','libreoffice-writer']]):
+    with patch.object(subprocess,'Popen') as launch,patch.object(Gtk,'MessageDialog') as dialog,patch.dict(api['remove_libre'].__globals__,libre_plan=lambda:[['/usr/bin/dpkg','--remove','libreoffice-writer']]):
         dialog.return_value.run.return_value=Gtk.ResponseType.CANCEL
         api['remove_libre']()
         launch.assert_not_called()
@@ -22,6 +22,7 @@ with tempfile.TemporaryDirectory() as h:
             api['remove_libre']()
             assert '--no-act' in sim.call_args.args[0]
             launch.assert_not_called()
+    assert api['libre_dependencies']('Remv python3-uno [1]\nRemv xfce4\nRemv onlyoffice-desktopeditors',[])==['python3-uno']
     # Safe migration for machines that cannot wake from hardware suspend.
     names={'org.xfce.ScreenSaver','org.xfce.PowerManager'}
     stop=('xfce4-power-manager','/xfce4-power-manager/inactivity-on-ac','uint',0)
@@ -765,6 +766,34 @@ with tempfile.TemporaryDirectory() as h:
     snap.place(item,d.monitor,1)
     item.set_geometry.assert_called_once_with(10,15,0,0,512,768)
     snap.place(item,d.monitor,0)
-    item.maximize.assert_called_once()
+    item.set_fullscreen.assert_called_once_with(True)
+    rect=(-1024,30,1024,768)
+    assert [surface.snap_target(rect,x,35) for x in (-654,-512,-370)]==[1,0,2]
+    assert surface.snap_target(rect,-512,220) is None
+    assert surface.snap_target(rect,-900,30) is None
+    canvas=cairo.ImageSurface(cairo.FORMAT_ARGB32,446,120)
+    surface.snap_glass(cairo.Context(canvas),142,0)
+    assert bytes(canvas.get_data()[:4])==bytes(4)
+    testdock=object.__new__(surface.Dock)
+    testdock.monitor=rect
+    testdock.back=testdock.win=Mock(target=(-912,632,800,166))
+    testdock.front=Mock()
+    testdock.press_at=testdock.picker=testdock.shape=None
+    testdock.gap=16
+    testdock.edge_blocked=False
+    testdock.edge(-940,797,False)
+    testdock.edge(-512,797,True)
+    assert testdock.win is testdock.back
+    testdock.edge(-512,797,False)
+    testdock.edge(-512,754,False)
+    assert testdock.win is testdock.front
+    testdock.dismiss()
+    testdock.edge(-512,797,False)
+    assert testdock.win is testdock.back
+    testdock.edge(-512,630,False)
+    testdock.edge(-512,797,False)
+    assert testdock.win is testdock.front
+    testdock.edge(-512,630,False)
+    assert testdock.win is testdock.back
     print('PASS: quick pages, stopwatch, conditional media, launcher, toggle, desktop peek, monitor split')
 

@@ -2606,6 +2606,35 @@ def split_bounds(rect,slot):
     size=w//(2 if slot==1 else 3)
     return (x if slot==1 else x+w-size,y,size,h)
 
+SNAP_CHOICES=((1,'½ links'),(0,'Vollbild'),(2,'⅓ rechts'))
+
+def snap_unit(width):
+    return max(1,min(142,(width-24)//3))
+
+def snap_target(rect,x,y):
+    a,b,w,h=rect
+    unit=snap_unit(w)
+    index=int((x-a-w/2+unit*1.5)//unit)
+    if 0<=index<3 and 0<=y-b<=174:return SNAP_CHOICES[index][0]
+
+def snap_glass(c,unit,slot):
+    fresh(c)
+    for i,(choice,label) in enumerate(SNAP_CHOICES):
+        x=10+i*unit
+        mid=x+unit/2
+        selected=slot==choice
+        y=6 if selected else 11
+        panel(c,x+5,y,unit-10,96,19,'ice' if selected else 'crystal')
+        if selected:
+            glass.outline(c,x+6,y+1,unit-12,94,18)
+            c.set_source_rgba(.36,.78,1,.95);c.set_line_width(2);c.stroke()
+        glass.outline(c,mid-26,y+16,52,34,5)
+        c.set_source_rgba(1,1,1,.92);c.set_line_width(1.6);c.stroke()
+        glass.outline(c,*split_bounds((mid-22,y+20,44,26),choice),3)
+        c.set_source_rgba(*((.60,.91,1,1) if selected else (1,1,1,.76)));c.fill()
+        text(c,label,mid,y+77,14,bold=True,center=True,limit=unit-20)
+    return True
+
 class Snap:
     """Track actual frame motion during a primary-button drag, never just a tab or text selection."""
     def __init__(self,dock,api):
@@ -2618,7 +2647,7 @@ class Snap:
     def place(self,task,rect,slot):
         if task not in self.dock.screen.get_windows() or task.is_fullscreen() or task.is_minimized():return False
         if slot==0:
-            task.maximize()
+            task.set_fullscreen(True)
             return False
         if task.is_maximized():
             task.unmaximize()
@@ -2637,42 +2666,28 @@ class Snap:
         self.rect=rect
         w=self.preview=newwin(True,overlay=True)
         w.set_title('EVMS · Fenster anordnen')
-        shot=Gdk.pixbuf_get_from_window(Gdk.get_default_root_window(),a,b,W,H)
-        blur=shot.scale_simple(max(1,W//22),max(1,H//22),GdkPixbuf.InterpType.BILINEAR) if shot else None
-        def draw(win,c):
-            if blur:
-                c.save()
-                c.scale(W/blur.get_width(),H/blur.get_height())
-                Gdk.cairo_set_source_pixbuf(c,blur,0,0);c.paint();c.restore()
-            c.set_source_rgba(.04,.07,.14,.53);c.paint()
-            unit=min(146,(W-28)//3)
-            for i,title in enumerate(('Maximieren','½ links','⅓ rechts')):
-                x=(W-unit*3)/2+i*unit
-                glass.outline(c,x+4,62,unit-8,100,17)
-                c.set_source_rgba(*((.16,.45,.87,.96) if i==self.slot else (.09,.13,.21,.97)));c.fill()
-                rx=x+unit/2-27
-                c.rectangle(rx,81,54,34);c.set_source_rgba(1,1,1,.85);c.set_line_width(1.5);c.stroke()
-                c.rectangle(*split_bounds((rx+3,84,48,28),i));c.fill()
-                text(c,title,x+unit/2,143,14,bold=True,center=True)
-            text(c,'Zum Anordnen loslassen · Zum Abbrechen nach unten ziehen',W/2,196,14,center=True)
-            return True
-        w.connect('draw',draw)
-        put(w,a,b,W,H)
+        unit=snap_unit(W)
+        width=unit*3+20
+        w.connect('draw',lambda win,c:snap_glass(c,unit,self.slot))
+        put(w,a+(W-width)//2,b+54,width,120)
         w.get_window().input_shape_combine_region(cairo.Region(),0,0)
     def poll(self):
+        root=Gdk.get_default_root_window()
+        _,x,y,state=root.get_device_position(root.get_display().get_default_seat().get_pointer())
+        down=bool(state&Gdk.ModifierType.BUTTON1_MASK)
+        self.dock.edge(x,y,down)
         screen=self.dock.screen
         task=screen.get_active_window()
         if self.dock.picker or Snip.current or not task or task.is_fullscreen() or task.is_minimized() or task.get_window_type()!=self.api.WindowType.NORMAL:
             self.last=None
             self.close()
             return True
-        root=Gdk.get_default_root_window()
-        _,x,y,state=root.get_device_position(root.get_display().get_default_seat().get_pointer())
         now=(task,tuple(task.get_geometry()),x,y)
         prev,self.last=self.last,now
-        if not state&Gdk.ModifierType.BUTTON1_MASK:
-            if self.preview and task==self.drag and self.slot is not None:
-                GLib.timeout_add(120,self.place,task,self.rect,self.slot)
+        if not down:
+            if self.preview and task==self.drag:
+                slot=snap_target(self.rect,x,y)
+                if slot is not None:GLib.timeout_add(120,self.place,task,self.rect,slot)
             self.close()
             return True
         if not prev or prev[0]!=task:
@@ -2695,9 +2710,7 @@ class Snap:
                 self.close();traceback.print_exc()
                 return True
         if self.preview:
-            unit=min(146,(rect[2]-28)//3)
-            i=int((x-rect[0]-rect[2]/2+unit*1.5)//unit)
-            slot=i if 0<=i<=2 else None
+            slot=snap_target(rect,x,y)
             if slot!=self.slot:self.slot=slot;self.preview.queue_draw()
         return True
 
@@ -2767,8 +2780,12 @@ class Dock:
         self.screen=Wnck.Screen.get_default()
         self.screen.force_update()
         self.pins=pinned()
-        self.win=w=newwin(True)
-        w.set_title('EVMS Dock')
+        # Normal desktop layer at rest. The popup can cross a fullscreen
+        # Xfwm window without focusing it or changing its geometry.
+        self.win=self.back=newwin(False)
+        self.back.stick()
+        self.front=newwin(True,overlay=True)
+        self.edge_blocked=False
         self.ready=self.running=False
         self.native_requested=False
         self.items=[]
@@ -2791,6 +2808,9 @@ class Dock:
         self.wave=True
         self.lift=3
         self.tone='graphite'
+        for w in (self.back,self.front):self.bind_window(w)
+    def bind_window(self,w):
+        w.set_title('EVMS Dock')
         w.connect('draw',self.draw)
         w.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK)
         w.connect('enter-notify-event',self.motion)
@@ -2802,6 +2822,31 @@ class Dock:
         w.drag_dest_add_uri_targets()
         w.connect('drag-drop',self.request_drop)
         w.connect('drag-data-received',self.drop_apps)
+    def layer(self,front):
+        target=self.front if front else self.back
+        if self.win is target:return
+        pos=self.win.target
+        self.win.hide()
+        self.win=target
+        self.shape=self.hovered=None
+        put(target,*pos)
+        target.queue_draw()
+    def dismiss(self):
+        if self.win is self.front:
+            self.edge_blocked=True
+            self.layer(False)
+    def edge(self,x,y,down):
+        if not self.win.get_visible() or self.press_at is not None:return
+        a,b,W,H=self.monitor
+        dx=abs(x-a-W/2)
+        bottom=b+H-1-y
+        hot=0<=bottom<5 and dx<=min(150,W*.13)
+        if not hot:self.edge_blocked=False
+        if self.win is self.front:
+            width=self.shape[2] if self.shape else self.win.target[2]
+            if not (0<=bottom<self.gap+92 and dx<=width/2+8):self.dismiss()
+        elif hot and not (self.edge_blocked or down or self.picker or Snip.current):
+            self.layer(True)
     def request_drop(self,w,context,x,y,stamp):
         target=w.drag_dest_find_target(context,None)
         if not target:return False
@@ -2882,19 +2927,12 @@ class Dock:
         if not enabled(d,'dock') or not self.win.get_screen().is_composited():
             if self.running or not self.native_requested:panel_cmd(True)
             self.native_requested=True
+            self.dismiss()
             self.win.hide()
             self.running=False
             self.shape=None
             return
         self.native_requested=False
-        if not self.corner.preview and covers_monitor(self.screen,r):
-            if not self.running:
-                panel_cmd(False)
-                self.running=True
-            self.win.hide()
-            self.press_at=self.held=self.hovered=None
-            self.shape=self.visual=None
-            return
         a,b,W,H=r
         stamp=file_stamp(channel.LAST)
         if not hasattr(self,'design_cache') or stamp!=self.design_stamp:
@@ -3040,6 +3078,9 @@ class Dock:
     def press(self,w,e):
         if e.button==3:
             actions=[('Schreibtisch anzeigen',self.show_desktop),('EVMS-Schere · Bildschirmausschnitt',lambda:GLib.timeout_add(260,snip)),('EVMS-Zentrale',settings),('Alle Anwendungen',lambda:launcher(self)),('EVMS Office',office_menu)]
+            active=self.screen.get_active_window()
+            if active and active.is_fullscreen():
+                actions.insert(0,('Vollbild beenden',lambda:active.set_fullscreen(False)))
             index=self.hit(e.x)
             actions.insert(0,('App hinzufügen …',lambda:self.add_app(len(self.ids))))
             if index is not None and index<len(self.ids):
@@ -3052,12 +3093,14 @@ class Dock:
             actions.extend(((t.get_name() or 'Fenster')[:55],lambda t=t:self.activate(t)) for t in self.tasks)
             actions.append(('Abmelden oder ausschalten',lambda:sp.Popen(['xfce4-session-logout'])))
             popup(e,actions)
+            self.dismiss()
         elif e.button==1 and self.geo:self.press_at=(self.hit(e.x),e.x)
         return True
     def release(self,w,e):
         if not self.press_at or e.button!=1:return True
         i,_=self.press_at
         self.press_at=None
+        self.dismiss()
         if self.held is not None and i>=len(self.ids):
             self.held=self.hovered=None
             if 0<=e.y<w.get_allocated_height() and self.items[i][2]:

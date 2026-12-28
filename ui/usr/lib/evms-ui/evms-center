@@ -663,11 +663,27 @@ def libre_packages(lines):
             found.append(name)
     return sorted(set(found))
 
+def libre_dependencies(output,packages):
+    # APT may propose removing unrelated desktop packages. Never pass an
+    # open-ended transaction to pkexec. Only add known Office bindings.
+    extra=[]
+    for line in output.splitlines():
+        if line.startswith(('Remv ','Purg ')):
+            name=line.split()[1]
+            if re.fullmatch(r'(?:python3-uno|liblibreoffice-java|libreofficekit-data|libreofficekit-dev|libunoloader-java|ure-java)(?::[a-z0-9-]+)?',name):
+                extra.append(name)
+    return sorted(set(extra)-set(packages))
+
 def libre_plan():
     data=sp.check_output(['/usr/bin/dpkg-query','-W',r'-f=$'+'{db:Status-Abbrev}'+r'\t$'+'{binary:Package}'+r'\n'],text=True,timeout=10)
-    packages=libre_packages(data)
+    packages=libre_packages('\n'.join(row for row in data.splitlines() if row[:2]!='rc'))
     commands=[]
-    if packages:commands.append(['/usr/bin/dpkg','--purge',*packages])
+    if packages:
+        # Simulate only. dpkg will independently validate the exact list.
+        sim=sp.run(['/usr/bin/apt-get','-s','--no-auto-remove','remove',*packages],
+                   env=dict(os.environ,LC_ALL='C'),capture_output=True,text=True,timeout=30)
+        extra=libre_dependencies(sim.stdout,packages) if not sim.returncode else []
+        commands.append(['/usr/bin/dpkg','--remove',*packages,*extra])
     def installed(args):
         return sp.run(args,timeout=10,stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode==0
     app='org.libreoffice.LibreOffice'
@@ -680,7 +696,7 @@ def libre_plan():
     return commands
 
 def remove_libre(parent=None,automatic=False):
-    flag=PROFILE/'libreoffice-2.6.2-offered'
+    flag=PROFILE/'libreoffice-2.6.7-offered'
     if automatic and flag.exists():return False
     def message(title,detail,ask=False):
         msg=Gtk.MessageDialog(transient_for=parent,modal=True,text=title,
@@ -700,6 +716,7 @@ def remove_libre(parent=None,automatic=False):
     def advance():
         if not plan:
             if libre_plan():return failed('Es wurden noch LibreOffice-Pakete gefunden.')
+            surface.glass.write(flag,'1')
             message('LibreOffice wurde deinstalliert','Die geprüften Paketverwaltungen melden keine LibreOffice-Installation mehr.')
             return False
         cmd=plan.pop(0)
@@ -707,24 +724,37 @@ def remove_libre(parent=None,automatic=False):
             result=sp.run([cmd[0],'--no-act',*cmd[1:]],capture_output=True,text=True,timeout=30)
             if result.returncode:return failed(result.stderr or 'Paketabhängigkeiten verhindern die Entfernung.')
         if cmd[0] in ('/usr/bin/dpkg','/usr/bin/snap'):cmd=['/usr/bin/pkexec',*cmd]
-        proc=sp.Popen(cmd,stdin=sp.DEVNULL)
+        log=tempfile.TemporaryFile()
+        try:proc=sp.Popen(cmd,stdin=sp.DEVNULL,stderr=log)
+        except OSError:
+            log.close()
+            raise
         def wait():
             if proc.poll() is None:return True
-            if proc.returncode:return failed('Abgebrochen oder durch die Paketverwaltung abgelehnt.')
+            log.seek(0)
+            error=log.read(4096).decode(errors='replace').strip()
+            log.close()
+            if proc.returncode:return failed(error or 'Abgebrochen oder durch die Paketverwaltung abgelehnt.')
             try:return advance()
             except (OSError,sp.SubprocessError) as err:return failed(err)
         GLib.timeout_add(450,wait)
         return False
     try:
         plan=libre_plan()
-        if automatic:surface.glass.write(flag,'1')
         if not plan:
+            if automatic:surface.glass.write(flag,'1')
             if not automatic:message('Keine LibreOffice-Installation gefunden','Geprüft wurden Debian-Pakete, Flatpak und Snap.')
             return False
         detail='Schließe LibreOffice und speichere offene Dateien. Systempakete werden für alle Benutzer dieses Computers entfernt. Dokumente, persönliche Profile und ONLYOFFICE bleiben erhalten.'
         if not surface.office_command():detail+='\nONLYOFFICE wurde noch nicht gefunden.'
         detail+='\n\n'+', '.join(str(len(cmd)-2)+' Debian-Pakete' if cmd[0]=='/usr/bin/dpkg' else 'Flatpak '+cmd[2] if cmd[0]=='/usr/bin/flatpak' else 'Snap' for cmd in plan)
-        if not message('LibreOffice von diesem Computer entfernen?',detail,True):return False
+        for cmd in plan:
+            if cmd[0]=='/usr/bin/dpkg':
+                extras=[name for name in cmd[2:] if not libre_packages('ii '+name)]
+                if extras:detail+='\nEbenfalls erforderliche Office-Komponenten: '+', '.join(extras)
+        if not message('LibreOffice von diesem Computer entfernen?',detail,True):
+            if automatic:surface.glass.write(flag,'1')
+            return False
         for f in Path('/proc').glob('[0-9]*/comm'):
             try:name=f.read_text(errors='replace').strip()
             except OSError:continue
