@@ -2269,7 +2269,10 @@ def browser_targets(screen,api,scale):
         if task.get_window_type()==api.WindowType.NORMAL and not task.is_skip_tasklist():
             browser=app_key(task.get_class_group_name()) or ''
             if browser not in BROWSERS:browser=app_key(task.get_class_instance_name())
-            if browser in BROWSERS:
+            office=any(token in (name or '').casefold()
+                       for name in (task.get_class_group_name(),task.get_class_instance_name())
+                       for token in ('onlyoffice','desktopeditors'))
+            if browser in BROWSERS or office:
                 target=key_target(task,api,scale)
                 if target:
                     xid,left,top,_=target
@@ -2783,6 +2786,7 @@ class Dock:
         # Normal desktop layer at rest. The popup can cross a fullscreen
         # Xfwm window without focusing it or changing its geometry.
         self.win=self.back=newwin(False)
+        self.back.set_type_hint(Gdk.WindowTypeHint.DOCK)
         self.back.stick()
         self.front=newwin(True,overlay=True)
         self.edge_blocked=False
@@ -2826,11 +2830,12 @@ class Dock:
         target=self.front if front else self.back
         if self.win is target:return
         pos=self.win.target
-        self.win.hide()
+        previous=self.win
         self.win=target
         self.shape=self.hovered=None
         put(target,*pos)
         target.queue_draw()
+        previous.hide()
     def dismiss(self):
         if self.win is self.front:
             self.edge_blocked=True
@@ -2840,11 +2845,12 @@ class Dock:
         a,b,W,H=self.monitor
         dx=abs(x-a-W/2)
         bottom=b+H-1-y
-        hot=0<=bottom<5 and dx<=min(150,W*.13)
+        hot=0<=bottom<18 and a<=x<a+W
         if not hot:self.edge_blocked=False
         if self.win is self.front:
+            if hot:return
             width=self.shape[2] if self.shape else self.win.target[2]
-            if not (0<=bottom<self.gap+92 and dx<=width/2+8):self.dismiss()
+            if not (0<=bottom<self.gap+92 and dx<=width/2+8):self.layer(False)
         elif hot and not (self.edge_blocked or down or self.picker or Snip.current):
             self.layer(True)
     def request_drop(self,w,context,x,y,stamp):
@@ -3077,7 +3083,7 @@ class Dock:
             task.activate(tm)
     def press(self,w,e):
         if e.button==3:
-            actions=[('Schreibtisch anzeigen',self.show_desktop),('EVMS-Schere · Bildschirmausschnitt',lambda:GLib.timeout_add(260,snip)),('EVMS-Zentrale',settings),('Alle Anwendungen',lambda:launcher(self)),('EVMS Office',office_menu),('Druckercenter',lambda:sp.Popen(['/usr/bin/evms-center','--printers']))]
+            actions=[('Schreibtisch anzeigen',self.show_desktop),('EVMS-Schere · Bildschirmausschnitt',lambda:GLib.timeout_add(260,snip)),('EVMS-Zentrale',settings),('Alle Anwendungen',lambda:launcher(self)),('EVMS Office',office_menu),('Druckcenter',lambda:sp.Popen(['/usr/bin/evms-center','--printers']))]
             active=self.screen.get_active_window()
             if active and active.is_fullscreen():
                 actions.insert(0,('Vollbild beenden',lambda:active.set_fullscreen(False)))

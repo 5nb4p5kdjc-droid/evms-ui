@@ -87,7 +87,8 @@ with tempfile.TemporaryDirectory() as h:
     envprint=api['scan_page'].__globals__
     with patch.object(api['PrintCenter'],'discover'):
         printerwin=api['PrintCenter']()
-    assert not printerwin.copybtn.get_sensitive()
+    assert not hasattr(printerwin,'copybtn') and not hasattr(printerwin,'count')
+    assert [printerwin.stack.child_get_property(child,'title') for child in printerwin.stack.get_children()]==['Scannen','Drucken','Wartung']
     def immediate(msg,task,done):
         done(task())
         printerwin.buttons()
@@ -104,13 +105,10 @@ with tempfile.TemporaryDirectory() as h:
         return 'WLAN_Office-1'
     with patch.dict(envprint,print_run=device):
         printerwin.discover()
-        assert printerwin.copybtn.get_sensitive()
-        printerwin.scan(False)
+        assert printerwin.scanbtn.get_sensitive()
+        printerwin.scan()
         assert printerwin.unsaved and printerwin.savebtn.get_sensitive()
         assert not any(cmd[0]=='lp' for cmd in printcalls)
-        printerwin.count.set_value(3)
-        printerwin.scan(True)
-        assert printcalls[-1][:5]==('lp','-d','WLAN_Office','-n','3')
         printerwin.test()
         assert printcalls[-1][-1].endswith('test.pdf')
         for ext,header in [('pdf',b'%PDF'),('jpg',b'\xff\xd8'),('png',b'\x89PNG')]:
@@ -123,7 +121,7 @@ with tempfile.TemporaryDirectory() as h:
             assert printcalls[-1][0]=='lp'
     with patch.dict(envprint,print_run=lambda *a,**kw:''):
         printerwin.discover()
-        assert not printerwin.copybtn.get_sensitive()
+        assert not printerwin.scanbtn.get_sensitive()
     printerwin.destroy()
     assert api['printer_url']('ipp://192.168.10.11:631/ipp/print')=='http://192.168.10.11/'
     assert api['printer_url']('ipps://office.local:631/printer')=='https://office.local/'
@@ -832,7 +830,11 @@ with tempfile.TemporaryDirectory() as h:
     testdock.press_at=testdock.picker=testdock.shape=None
     testdock.gap=16
     testdock.edge_blocked=False
+    testdock.edge(-940,786,False)
+    assert testdock.win is testdock.front
     testdock.edge(-940,797,False)
+    assert testdock.win is testdock.front
+    testdock.edge(-940,630,False)
     testdock.edge(-512,797,True)
     assert testdock.win is testdock.back
     testdock.edge(-512,797,False)

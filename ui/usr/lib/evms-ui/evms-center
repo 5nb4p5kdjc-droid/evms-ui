@@ -978,15 +978,20 @@ def printer_launcher():
         with (directory/'evms-printer.desktop').open('x') as out:
             out.write("""[Desktop Entry]
 Type=Application
-Name=EVMS Druckercenter
+Name=Druckcenter
 GenericName=Drucker und Scanner
-Keywords=Drucker;Scanner;Kopieren;Wartung;WLAN;
+Keywords=Drucker;Scanner;Wartung;WLAN;
 Exec=/usr/bin/evms-center --printers
 Icon=printer
 Terminal=false
 Categories=Settings;HardwareSettings;Printing;
 """)
-    except FileExistsError:pass
+    except FileExistsError:
+        launcher=directory/'evms-printer.desktop'
+        if launcher.is_symlink() or not launcher.is_file():return
+        old=launcher.read_bytes()
+        if b'\nExec=/usr/bin/evms-center --printers\n' in old and b'\nName=EVMS Druckercenter\n' in old:
+            launcher.write_bytes(old.replace(b'\nName=EVMS Druckercenter\n',b'\nName=Druckcenter\n').replace(b'Scanner;Kopieren;',b'Scanner;'))
 
 def print_run(*args,timeout=18,out=None):
     cmd='/usr/bin/'+args[0]
@@ -1079,8 +1084,7 @@ def printer_test(path):
     c.show_page();pdf.finish()
 
 PRINT_STYLE=b"""
-#evmsprint {background: transparent; color: white;}
-#evmsprint headerbar {background: linear-gradient(120deg,#20364f,#31587a); color:white; border:0;}
+#evmsprint {background:linear-gradient(to bottom,#303033,#202630); color:white;}
 #evmsprint label {color:#f4faff;text-shadow:none;}
 #evmsprint .sheet {background-color:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.27);border-radius:18px;padding:14px;}
 #evmsprint button {background:rgba(255,255,255,.13);color:white;box-shadow:none;text-shadow:none;border:1px solid rgba(255,255,255,.25);border-radius:11px;padding:8px 11px;}
@@ -1096,19 +1100,15 @@ PRINT_STYLE=b"""
 
 class PrintCenter(Gtk.Window):
     def __init__(self):
-        super().__init__(title='EVMS · Druckercenter')
+        super().__init__(title='Druckcenter')
         self.set_name('evmsprint')
         self.set_default_size(710,540)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.set_icon_name('printer')
         screen=self.get_screen()
-        if screen.get_rgba_visual():self.set_visual(screen.get_rgba_visual())
-        self.set_app_paintable(True)
-        self.connect('draw',self.glass)
         self.css=Gtk.CssProvider();self.css.load_from_data(PRINT_STYLE)
         Gtk.StyleContext.add_provider_for_screen(screen,self.css,Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        head=Gtk.HeaderBar(title='Druckercenter',show_close_button=True)
-        self.set_titlebar(head)
+        # Use the shared EVMS Xfwm frame and controls.
         self.busy=False
         self.unsaved=False
         self.temp=tempfile.TemporaryDirectory(prefix='evms-scan-')
@@ -1128,16 +1128,14 @@ class PrintCenter(Gtk.Window):
         self.stack=Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE,transition_duration=150)
         switch=Gtk.StackSwitcher(stack=self.stack,halign=Gtk.Align.CENTER)
         self.body.add(switch);self.body.pack_start(self.stack,True,True,0)
-        work=self.box(True,True);self.stack.add_titled(work,'scan','Scannen & Kopieren')
+        work=self.box(True,True);self.stack.add_titled(work,'scan','Scannen')
         controls=self.box();work.pack_start(controls,True,True,0)
         self.mode=self.choice(['Auto','Farbe','Graustufen'])
         self.dpi=self.choice(['Auto','150','300','600'])
-        self.count=Gtk.SpinButton.new_with_range(1,99,1)
-        for title,widget in [('Farbmodus',self.mode),('Auflösung (dpi)',self.dpi),('Kopien',self.count)]:
+        for title,widget in [('Farbmodus',self.mode),('Auflösung (dpi)',self.dpi)]:
             row=self.box(True);row.pack_start(self.label(title),True,True,0);row.add(widget);controls.add(row)
-        self.scanbtn=self.button('Seite scannen',lambda:self.scan(False),True)
-        self.copybtn=self.button('Direkt kopieren',lambda:self.scan(True))
-        controls.add(self.scanbtn);controls.add(self.copybtn)
+        self.scanbtn=self.button('Seite scannen',self.scan,True)
+        controls.add(self.scanbtn)
         preview=self.box();work.pack_start(preview,True,True,0)
         self.image=Gtk.Image.new_from_icon_name('scanner',Gtk.IconSize.DIALOG)
         preview.pack_start(self.image,True,True,0)
@@ -1168,13 +1166,6 @@ class PrintCenter(Gtk.Window):
         self.show_all()
         self.discover()
 
-    def glass(self,w,c):
-        surface.fresh(c)
-        grad=cairo.LinearGradient(0,0,w.get_allocated_width(),w.get_allocated_height())
-        for stop,rgb in [(0,(.09,.16,.29)),(.56,(.12,.28,.39)),(1,(.11,.14,.26))]:
-            grad.add_color_stop_rgba(stop,*rgb,.87 if w.get_screen().is_composited() else 1)
-        c.set_source(grad);c.paint()
-        return False
 
     def box(self,row=False,card=False):
         box=Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL if row else Gtk.Orientation.VERTICAL,spacing=10)
@@ -1223,7 +1214,6 @@ class PrintCenter(Gtk.Window):
         scanner=bool(self.scanner.get_active_id())
         for btn in (self.filebtn,self.testbtn,self.statebtn):btn.set_sensitive(printer)
         self.scanbtn.set_sensitive(scanner)
-        self.copybtn.set_sensitive(scanner and printer)
         self.savebtn.set_sensitive(self.page.exists())
 
     def work(self,msg,task,done):
@@ -1266,25 +1256,22 @@ class PrintCenter(Gtk.Window):
             self.say(f'{len(printers)} Drucker · {len(scanners)} Scanner'+('  —  Fehlende Geräte? Unter „Wartung“ einrichten.' if not printers or not scanners else ''))
         self.work('Suche Drucker und Scanner im Netzwerk …',find,found)
 
-    def scan(self,copy):
-        if not copy and not self.discard():return
-        scanner=self.scanner.get_active_id();printer=self.printer.get_active_id()
-        dpi=self.dpi.get_active_text();mode=self.mode.get_active_text();count=self.count.get_value_as_int()
+    def scan(self):
+        if not self.discard():return
+        scanner=self.scanner.get_active_id()
+        dpi=self.dpi.get_active_text();mode=self.mode.get_active_text()
         def start():
             path=self.page.with_name('next.png')
             try:
                 scan_page(scanner,dpi,mode,path)
-                if copy:return send_page(printer,path,count)
                 preview=GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path),220,175,True)
                 os.replace(path,self.page)
                 return preview
             finally:path.unlink(missing_ok=True)
         def done(result):
-            if copy:self.say('Kopierauftrag übermittelt. '+result)
-            else:
-                self.unsaved=True
-                self.image.set_from_pixbuf(result)
-                self.say('Vorschau bereit. Speichere den Scan vor dem nächsten Scan oder dem Schließen.')
+            self.unsaved=True
+            self.image.set_from_pixbuf(result)
+            self.say('Vorschau bereit. Speichere den Scan vor dem nächsten Scan oder dem Schließen.')
         self.work('Scanne Vorlage …',start,done)
 
     def file(self,save):
@@ -1455,8 +1442,8 @@ class Center(Gtk.Window):
         self.office_page()
         self.software_page()
         self.page('Drucker')
-        self.note('WLAN-Drucker und Scanner · Drucken, Scannen, Kopieren und Wartung')
-        self.action('Druckercenter öffnen',lambda:self.launch('/usr/bin/evms-center','--printers'))
+        self.note('WLAN-Drucker und Scanner · Drucken, Scannen und Wartung')
+        self.action('Druckcenter öffnen',lambda:self.launch('/usr/bin/evms-center','--printers'))
         self.show_all()
 
     def power_settings(self):
