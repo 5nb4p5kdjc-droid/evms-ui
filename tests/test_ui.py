@@ -576,7 +576,19 @@ with tempfile.TemporaryDirectory() as h:
         assert scans.call_count==1
         keys.invalidate();keys.poll()
         assert scans.call_count==2
-    print('PASS: independent browser controls, inactive monitor, minimize and occlusion')
+    # WM_CLASS fields can be missing or non-text; OnlyOffice may advertise
+    # either its class group or its instance name.
+    for group,instance,expected in [
+        ('ONLYOFFICE',None,True), (None,'DesktopEditors',True),
+        (Mock(),'onlyoffice-desktopeditors',True),
+        ('Firefox-esr',Mock(),True), ('unrelated',Mock(),False),
+        (None,None,False), (42,Mock(),False),
+    ]:
+        candidate=browser_mock(group,0,14)
+        candidate.get_class_instance_name.return_value=instance
+        screen.get_windows_stacked.return_value=[candidate]
+        assert set(surface.browser_targets(screen,wm,1))==({14} if expected else set())
+    print('PASS: browser and OnlyOffice controls, missing or non-text WM_CLASS, inactive monitor, minimize and occlusion')
     keys.win.destroy()
     print('PASS: custom title buttons, GTK migration, target changes, unsupported actions and fullscreen')
     tile=surface.Tile('clock',api['paint'])

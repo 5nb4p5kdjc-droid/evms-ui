@@ -2269,7 +2269,7 @@ def browser_targets(screen,api,scale):
         if task.get_window_type()==api.WindowType.NORMAL and not task.is_skip_tasklist():
             browser=app_key(task.get_class_group_name()) or ''
             if browser not in BROWSERS:browser=app_key(task.get_class_instance_name())
-            office=any(token in (name or '').casefold()
+            office=any(isinstance(name,str) and token in name.casefold()
                        for name in (task.get_class_group_name(),task.get_class_instance_name())
                        for token in ('onlyoffice','desktopeditors'))
             if browser in BROWSERS or office:
