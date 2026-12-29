@@ -823,7 +823,14 @@ with tempfile.TemporaryDirectory() as h:
     reveal=next(child for child in header.get_children() if isinstance(child,Gtk.Revealer))
     assert not reveal.get_reveal_child()
     lens=next(child for child in header.get_children() if child.get_tooltip_text())
+    handle=next(child for child in header.get_children() if child.get_name()=='evms-programme-griff')
+    assert handle.get_visible()
+    drag=Mock()
+    assert surface.move_programmes(drag,NS(button=1,type=surface.Gdk.EventType.BUTTON_PRESS,x_root=400,y_root=135,time=42))
+    drag.begin_move_drag.assert_called_once_with(1,400,135,42)
+    assert not surface.move_programmes(drag,NS(button=3))
     lens.clicked()
+    assert reveal.get_child().get_name()=='evms-programme-suche'
     assert reveal.get_reveal_child()
     reveal.get_child().set_text('test')
     lens.clicked()
@@ -917,5 +924,14 @@ with tempfile.TemporaryDirectory() as h:
     cal.win.destroy()
     assert surface.folder_icon('folder-download',52).get_width()==52
     gallery=surface.settings_gallery()
+    assert gallery.get_style_context().has_class('evms-glass')
     gallery.destroy()
     print('PASS: calendar details and settings gallery')
+
+    for v,old,new in [('3.0',surface.PREVIOUS_FRAME3,surface.FRAME_CSS),('4.0',surface.PREVIOUS_FRAME4,surface.FRAME4_CSS)]:
+        path=surface.P/('gtk-'+v)/'gtk.css'
+        prefix='/* personal */\n.xfce4-panel { padding: 2px; }\n'
+        path.write_text(prefix+old)
+        surface.install_headerbars();surface.install_headerbars()
+        assert path.read_text()==prefix+new
+    print('PASS: glass CSS migration, launcher search and move gesture')

@@ -592,7 +592,7 @@ class ClockTools:
         if self.win:
             self.win.present()
             return
-        w=self.win=Gtk.Window(title='Uhr · Stoppuhr')
+        w=self.win=glass_window(Gtk.Window(title='Uhr · Stoppuhr'))
         w.set_position(Gtk.WindowPosition.MOUSE)
         w.set_default_size(330,-1)
         w.connect('destroy',self.closed)
@@ -977,7 +977,7 @@ def replace_factory_link(target,old,new):
 
 # Xfwm reads the theme from the user's data directory. The choice of theme
 # and all settings below are confined to the private EVMS Xfconf session.
-FRAME_NAME='EVMS-Graphit-1'
+FRAME_NAME='EVMS-Glas-1'
 FRAME_CSS="""/* EVMS WINDOW KEYS 1 */
 window headerbar.titlebar {
   background-image: none; background-color: #303033; color: #f5f5f6;
@@ -1000,6 +1000,109 @@ FRAME4_CSS=FRAME_CSS.replace(
     'headerbar button.titlebutton','windowcontrols.end button').replace(
     '/* END EVMS WINDOW KEYS 1 */','windowcontrols.end { margin: 0; padding: 0; }\nwindowcontrols.end button > image { background: transparent; padding: 0; }\n/* END EVMS WINDOW KEYS 1 */')
 
+# Keep the known previous blocks for exact upgrades. User CSS outside them is not rewritten.
+PREVIOUS_FRAME3=FRAME_CSS
+PREVIOUS_FRAME4=FRAME4_CSS
+EXTERNAL_GLASS="""
+/* EVMS material on native application chrome only. Preserve editor and media canvases. */
+window.background:not(.xfce4-panel) headerbar.titlebar {
+  background-color:#303a49;
+  background-image:linear-gradient(to bottom,#4b586a,#303a49);
+  box-shadow:inset 0 1px rgba(255,255,255,.32),inset 0 -1px rgba(15,21,34,.34);
+  color:#f8fbff;
+}
+window.background:not(.xfce4-panel) headerbar.titlebar button:not(.titlebutton):not(.suggested-action):not(.destructive-action) {
+  background-color:rgba(255,255,255,.09);
+  background-image:linear-gradient(to bottom,rgba(255,255,255,.10),rgba(255,255,255,.02));
+  color:#fafcff; border-color:rgba(235,246,255,.24); border-radius:9px;
+  box-shadow:inset 0 1px rgba(255,255,255,.10); text-shadow:none;
+}
+window.background:not(.xfce4-panel) headerbar.titlebar button:not(.titlebutton):hover {
+  background-color:rgba(162,210,255,.32);
+}
+window.background:not(.xfce4-panel) toolbar,
+window.background:not(.xfce4-panel) .toolbar,
+window.background:not(.xfce4-panel) menubar,
+window.background:not(.xfce4-panel) notebook > header {
+  background-image:linear-gradient(to bottom,rgba(210,228,250,.15),rgba(87,125,174,.07));
+  box-shadow:inset 0 1px rgba(255,255,255,.23),inset 0 -1px rgba(30,60,98,.12);
+}
+window.background:not(.xfce4-panel) toolbar button,
+window.background:not(.xfce4-panel) .toolbar button,
+window.background:not(.xfce4-panel) headerbar entry {
+  border-radius:9px;
+}
+"""
+def with_glass(style,gtk4=False):
+    # GTK4 draws the shared window buttons in a separate windowcontrols node.
+    extra=EXTERNAL_GLASS
+    if gtk4:extra=extra.replace('headerbar.titlebar button','headerbar.titlebar > box > button')
+    return style.replace('/* END EVMS WINDOW KEYS 1 */',extra+'/* END EVMS WINDOW KEYS 1 */')
+FRAME_CSS=with_glass(PREVIOUS_FRAME3)
+FRAME4_CSS=with_glass(PREVIOUS_FRAME4,True)
+
+EVMS_GLASS="""
+window.evms-glass {
+ background-color:#222c3b;
+ background-image:linear-gradient(147deg,#303a49 0%,#384961 25%,#202c40 65%,#263449 100%);
+ color:#f6f9ff;
+ box-shadow:inset 0 1px rgba(255,255,255,.14);
+}
+.evms-glass label, .evms-glass checkbutton, .evms-glass radiobutton,
+.evms-glass combobox cellview, .evms-glass expander {color:#f0f5ff; text-shadow:none;}
+.evms-glass notebook, .evms-glass viewport, .evms-glass scrolledwindow, .evms-glass stack,
+.evms-glass flowbox, .evms-glass flowboxchild {background:transparent; border:none;box-shadow:none;}
+.evms-glass notebook > header {
+ background:rgba(14,24,40,.44);border:1px solid rgba(220,237,255,.21);
+ border-radius:15px;padding:4px;
+}
+.evms-glass notebook > header tab {
+ padding:6px 9px;border-radius:11px;box-shadow:none;border:1px solid transparent;
+}
+.evms-glass notebook > header tab:hover,.evms-glass row:hover {background:rgba(188,220,255,.13);}
+.evms-glass notebook > header tab:checked,.evms-glass row:selected {
+ background:linear-gradient(135deg,#446c97,#30517d);border-color:#85bcf6;
+ box-shadow:inset 0 1px rgba(255,255,255,.2);
+}
+.evms-glass button:not(.titlebutton) {
+ background:linear-gradient(to bottom,rgba(243,250,255,.16),rgba(210,228,255,.075));
+ border:1px solid rgba(218,236,255,.24);border-radius:11px;color:#f8fbff;
+ box-shadow:inset 0 1px rgba(255,255,255,.11),0 2px 4px rgba(7,14,26,.14);
+ padding:6px 9px;text-shadow:none;
+}
+.evms-glass button:not(.titlebutton):hover {background-color:rgba(155,205,255,.19);border-color:#99c9fa;}
+.evms-glass button:not(.titlebutton):checked,.evms-glass button:not(.titlebutton):active {
+ background:linear-gradient(135deg,#47709b,#24548a);border-color:#98ccff;
+}
+.evms-glass button:not(.titlebutton):focus {border-color:#a6d9ff;}
+.evms-glass button:disabled,.evms-glass label:disabled {opacity:.58;}
+.evms-glass entry,.evms-glass spinbutton {
+ background:#1b293e;color:#f7fbff;caret-color:#ffffff;border:1px solid rgba(205,229,255,.38);
+ border-radius:10px;padding:6px 10px;box-shadow:inset 0 2px 4px rgba(0,0,0,.12);
+}
+.evms-glass entry:focus,.evms-glass spinbutton:focus {border-color:#a1d6ff;box-shadow:0 0 0 2px rgba(102,185,255,.25);}
+.evms-glass list,.evms-glass treeview.view,.evms-glass menu,.evms-glass popover {
+ background:#253449;color:#f7fbff;border-radius:12px;
+}
+.evms-glass row {padding:5px;border-radius:8px;}
+.evms-glass menuitem:hover,.evms-glass treeview.view:selected {background:#315c89;color:white;}
+.evms-glass textview,.evms-glass textview text {background:#f8fafd;color:#162338;caret-color:#174c95;}
+.evms-glass selection {background:#3167ad;color:white;}
+.evms-glass separator {background:rgba(218,234,255,.20);}
+"""
+@functools.lru_cache(maxsize=1)
+def glass_provider():
+    provider=Gtk.CssProvider()
+    provider.load_from_data(EVMS_GLASS.encode())
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(),provider,720)
+    return provider
+
+def glass_window(win):
+    glass_provider()
+    win.get_style_context().add_class('evms-glass')
+    return win
+
+
 def install_headerbars():
     for version,style in (('3.0',FRAME_CSS),('4.0',FRAME4_CSS)):
         folder=P/('gtk-'+version)
@@ -1007,7 +1110,8 @@ def install_headerbars():
         css=folder/'gtk.css'
         if not css.is_symlink():
             old=css.read_text() if css.exists() else ''
-            new=old.replace(LEGACY_FRAME_CSS,style)
+            previous=PREVIOUS_FRAME3 if version=='3.0' else PREVIOUS_FRAME4
+            new=old.replace(previous,style).replace(LEGACY_FRAME_CSS,style)
             if '/* EVMS WINDOW KEYS 1 */' not in new:new+='\n'+style+'\n'
             if new!=old:glass.write(css,new)
         settings=folder/'settings.ini'
@@ -1076,6 +1180,22 @@ def frame_xpm(part,state):
                 if (8.5-x)**2+(8.5-y)**2>81:
                     rows[y if part.startswith('top') else height-1-y][x if part.endswith('left') else width-1-x]=' '
     palette=[f'{width} {height} 4 1','  c None','. c '+bg,'+ c '+ink,'* c #b9b9bd']
+    # Keep EVMS button glyphs and hit areas, add a continuous specular rim.
+    if height==42 and state in ('active','inactive'):
+        if part in ('hide','maximize','maximize-toggled','close'):
+            palette[2]='. c '+('#374355' if not inactive else '#39414d')
+            palette[4]='* c #8391a5'
+            rows[0]=['*']*width
+        else:
+            top,bottom=((75,88,106),(48,58,73)) if not inactive else ((68,76,88),(49,58,68))
+            codes='0123456789abcdef'
+            palette[0]=f'{width} {height} {len(codes)+4} 1'
+            for i,ch in enumerate(codes):
+                rgb=[round(x+(z-x)*i/15) for x,z in zip(top,bottom)]
+                palette.append(ch+' c #%02x%02x%02x'%tuple(rgb))
+            palette[4]='* c #8391a5'
+            for i,row in enumerate(rows):
+                rows[i]=[('*' if i==0 else codes[i*15//41]) if v=='.' else v for v in row]
     return '/* XPM */\nstatic char * pixmap[] = {\n'+',\n'.join('"'+line+'"' for line in palette+[''.join(row) for row in rows])+'};\n'
 
 def frame_assets():
@@ -1685,7 +1805,7 @@ def settings_entries():
 
 
 def settings_gallery():
-    win=Gtk.Window(title='Einstellungen')
+    win=glass_window(Gtk.Window(title='Einstellungen'))
     win.set_default_size(780,560)
     box=tool_box(win)
     scroll=Gtk.ScrolledWindow()
@@ -2740,6 +2860,11 @@ class WindowKeys:
         elif key=='close':task.close(e.time)
         return True
 
+def move_programmes(win,event):
+    if event.button!=1 or event.type!=Gdk.EventType.BUTTON_PRESS:return False
+    win.begin_move_drag(1,int(event.x_root),int(event.y_root),event.time)
+    return True
+
 def launcher(dock):
     old=getattr(dock,'launcher_window',None)
     if old:
@@ -2763,7 +2888,7 @@ def launcher(dock):
     # A single small sample keeps the frosted texture static while tiles animate.
     try:
         snap=Gdk.pixbuf_get_from_window(screen.get_root_window(),a+(W-width)//2,b+(H-height)//2,width,height)
-        frost=snap.scale_simple(max(1,width//32),max(1,height//32),GdkPixbuf.InterpType.BILINEAR) if snap else None
+        frost=focus_image(snap)
     except (GLib.Error,RuntimeError):frost=None
     cache={}
     def backdrop(win,ctx):
@@ -2801,7 +2926,14 @@ def launcher(dock):
     #evms-launch flowbox button:hover {padding-top:7px; padding-bottom:15px; border-radius:31px;}
     #evms-launch flowbox button:active {padding-top:14px; padding-bottom:8px; background-color:rgba(122,193,255,.42);}
     #evms-launch label {color:#f7faff; text-shadow:0 1px 2px rgba(0,0,0,.4);}
-    #evms-launch entry {background:transparent; color:white; box-shadow:none; border:none; padding:0; caret-color:white;}
+    #evms-launch entry {
+      background:linear-gradient(to bottom,rgba(18,34,57,.90),rgba(46,66,92,.88));
+      color:#ffffff;caret-color:#ffffff;min-height:26px;
+      border:1px solid rgba(220,240,255,.70);border-radius:15px;padding:6px 13px;
+      margin:3px;box-shadow:inset 0 1px rgba(255,255,255,.17),0 2px 4px rgba(3,10,26,.20);
+    }
+    #evms-launch entry:focus {border-color:#a7daff;box-shadow:0 0 0 2px rgba(113,193,255,.38),inset 0 1px rgba(255,255,255,.16);}
+    #evms-launch entry selection {background:#3677be;color:white;}
     """)
     Gtk.StyleContext.add_provider_for_screen(screen,css,710)
     def clean(*args):
@@ -2811,9 +2943,22 @@ def launcher(dock):
     top=Gtk.Box(spacing=16)
     heading=Gtk.Label()
     heading.set_markup('<span size="large" weight="bold">Programme</span>')
-    top.pack_start(heading,False,False,8)
-    search=Gtk.Entry(width_chars=10,max_width_chars=18)
-    search.set_placeholder_text('Suchen')
+    handle=Gtk.EventBox(visible_window=True)
+    local_style(handle,"eventbox {background:transparent;}")
+    handle.set_name('evms-programme-griff')
+    heading.set_xalign(0)
+    heading.set_ellipsize(3)
+    handle.add(heading)
+    handle.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+    handle.connect('button-press-event',lambda _,event:move_programmes(w,event))
+    def pointer(widget):
+        cursor=Gdk.Cursor.new_from_name(w.get_display(),'grab')
+        if cursor and widget.get_window():widget.get_window().set_cursor(cursor)
+    handle.connect('realize',pointer)
+    top.pack_start(handle,True,True,8)
+    search=Gtk.Entry(width_chars=max(9,min(26,(width-375)//10)))
+    search.set_name('evms-programme-suche')
+    search.set_placeholder_text('Programme suchen')
     reveal=Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_LEFT,transition_duration=175)
     reveal.add(search)
     lens=Gtk.Button.new_from_icon_name('system-search-symbolic',Gtk.IconSize.BUTTON)
@@ -3206,7 +3351,7 @@ class Dock:
                 if len(match)==1:
                     self.add_keys([app_pin(match[0],self.pins)],index)
                     return
-            dialog=Gtk.Dialog(title='App zur Leiste hinzufügen')
+            dialog=glass_window(Gtk.Dialog(title='App zur Leiste hinzufügen'))
             dialog.set_default_size(420,440)
             dialog.add_buttons('Abbrechen',Gtk.ResponseType.CANCEL,'Hinzufügen',Gtk.ResponseType.OK)
             box=dialog.get_content_area()
