@@ -924,7 +924,16 @@ with tempfile.TemporaryDirectory() as h:
     cal.win.destroy()
     assert surface.folder_icon('folder-download',52).get_width()==52
     gallery=surface.settings_gallery()
-    assert gallery.get_style_context().has_class('evms-glass')
+    assert gallery.get_name()=='evms-launch' and not gallery.get_decorated()
+    assert gallery.get_app_paintable() and not gallery.get_skip_taskbar_hint()
+    top=gallery.get_child().get_children()[0]
+    reveal=next(child for child in top.get_children() if isinstance(child,Gtk.Revealer))
+    lens=next(child for child in top.get_children() if child.get_tooltip_text())
+    lens.clicked()
+    assert reveal.get_reveal_child() and reveal.get_child().get_placeholder_text()=='Einstellungen suchen'
+    assert any(child.get_name()=='evms-programme-griff' for child in top.get_children())
+    lens.clicked()
+    assert not reveal.get_reveal_child()
     gallery.destroy()
     print('PASS: calendar details and settings gallery')
 

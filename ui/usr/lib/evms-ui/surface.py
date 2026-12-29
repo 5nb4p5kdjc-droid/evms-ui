@@ -1805,32 +1805,7 @@ def settings_entries():
 
 
 def settings_gallery():
-    win=glass_window(Gtk.Window(title='Einstellungen'))
-    win.set_default_size(780,560)
-    box=tool_box(win)
-    scroll=Gtk.ScrolledWindow()
-    scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
-    grid=Gtk.FlowBox()
-    grid.set_selection_mode(Gtk.SelectionMode.NONE)
-    grid.set_min_children_per_line(1);grid.set_max_children_per_line(5)
-    grid.set_valign(Gtk.Align.START)
-    scroll.add(grid);box.pack_start(scroll,True,True,0)
-    status=Gtk.Label(xalign=0,ellipsize=3)
-    def launch(app):
-        try:app.launch([],None)
-        except GLib.Error as err:status.set_text(str(err))
-    for app in settings_entries():
-        b=command(app.get_display_name(),lambda a=app:launch(a))
-        b.set_relief(Gtk.ReliefStyle.NONE)
-        b.set_tooltip_text(app.get_display_name())
-        b.get_child().set_ellipsize(3);b.get_child().set_max_width_chars(17)
-        pix=glossy_icon(app.get_string('Icon') or 'preferences-system')
-        b.set_image(Gtk.Image.new_from_pixbuf(pix));b.set_image_position(Gtk.PositionType.TOP);b.set_always_show_image(True)
-        grid.add(b)
-    box.pack_start(status,False,False,0)
-    box.pack_start(command('Xfce-Ansicht',lambda:sp.Popen(['xfce4-settings-manager'])),False,False,0)
-    win.show_all();win.present()
-    return win
+    return launcher(None)
 
 @functools.lru_cache(maxsize=24)
 def folder_icon(ico,size):
@@ -2870,12 +2845,22 @@ def launcher(dock):
     if old:
         old.destroy()
         return
-    a,b,W,H=dock.monitor
+    preferences=dock is None
+    title='Einstellungen' if preferences else 'Programme'
+    if preferences:
+        display=Gdk.Display.get_default()
+        pointer=display.get_default_seat().get_pointer()
+        screen,x,y=pointer.get_position() if pointer else (None,0,0)
+        monitor=display.get_monitor_at_point(x,y) or display.get_primary_monitor()
+        area=monitor.get_geometry()
+        a,b,W,H=area.x,area.y,area.width,area.height
+    else:a,b,W,H=dock.monitor
     width,height=min(W-56,990),min(H-138,680)
-    w=dock.launcher_window=Gtk.Window(title='EVMS · Programme')
+    w=Gtk.Window(title='EVMS · '+title)
+    if not preferences:dock.launcher_window=w
     w.set_decorated(False)
-    w.set_keep_above(True)
-    w.set_skip_taskbar_hint(True)
+    w.set_keep_above(not preferences)
+    w.set_skip_taskbar_hint(not preferences)
     w.set_name('evms-launch')
     w.set_default_size(width,height)
     w.move(a+(W-width)//2,b+(H-height)//2)
@@ -2937,12 +2922,12 @@ def launcher(dock):
     """)
     Gtk.StyleContext.add_provider_for_screen(screen,css,710)
     def clean(*args):
-        dock.launcher_window=None
+        if not preferences:dock.launcher_window=None
         Gtk.StyleContext.remove_provider_for_screen(screen,css)
     w.connect('destroy',clean)
     top=Gtk.Box(spacing=16)
     heading=Gtk.Label()
-    heading.set_markup('<span size="large" weight="bold">Programme</span>')
+    heading.set_markup('<span size="large" weight="bold">'+title+'</span>')
     handle=Gtk.EventBox(visible_window=True)
     local_style(handle,"eventbox {background:transparent;}")
     handle.set_name('evms-programme-griff')
@@ -2958,11 +2943,11 @@ def launcher(dock):
     top.pack_start(handle,True,True,8)
     search=Gtk.Entry(width_chars=max(9,min(26,(width-375)//10)))
     search.set_name('evms-programme-suche')
-    search.set_placeholder_text('Programme suchen')
+    search.set_placeholder_text(title+' suchen')
     reveal=Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_LEFT,transition_duration=175)
     reveal.add(search)
     lens=Gtk.Button.new_from_icon_name('system-search-symbolic',Gtk.IconSize.BUTTON)
-    lens.set_tooltip_text('Programme suchen · Strg+F')
+    lens.set_tooltip_text(title+' suchen · Strg+F')
     def toggle_search(on):
         reveal.set_reveal_child(on)
         if on:search.grab_focus()
@@ -2984,7 +2969,18 @@ def launcher(dock):
     scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
     scroll.add(grid)
     box.pack_start(scroll,True,True,0)
+    if preferences:
+        status=Gtk.Label(xalign=0,ellipsize=3)
+        status.set_no_show_all(True)
+        box.pack_start(status,False,False,0)
     def start(app):
+        if preferences:
+            try:
+                if app is None:sp.Popen(['xfce4-settings-manager'])
+                else:app.launch([],None)
+            except (OSError,ValueError,GLib.Error) as err:
+                status.set_text(str(err));status.show()
+            return
         w.destroy()
         try:
             kind=next((kind for kind in ('writer','sheets','slides')
@@ -2995,15 +2991,20 @@ def launcher(dock):
             elif app.get_id()=='xfce-settings-manager.desktop':settings_gallery()
             else:app.launch([],None)
         except (OSError,ValueError,GLib.Error) as err:dock.pin_error(err)
-    apps=sorted((app for app in Gio.AppInfo.get_all() if app.should_show()),key=lambda app:app.get_display_name().casefold())
+    apps=settings_entries()+[None] if preferences else sorted((app for app in Gio.AppInfo.get_all() if app.should_show()),key=lambda app:app.get_display_name().casefold())
     for app in apps:
-        name=app.get_display_name()
+        name=app.get_display_name() if app else 'Xfce-Ansicht'
         btn=Gtk.Button()
-        btn.terms=(name+' '+(app.get_executable() or '')).casefold()
+        btn.terms=(name+' '+((app.get_executable() or '') if app else 'xfce4-settings-manager')).casefold()
         btn.set_tooltip_text(name)
         tile=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=9)
-        img=Gtk.Image.new_from_gicon(app.get_icon() or Gio.ThemedIcon.new('application-x-executable'),Gtk.IconSize.DIALOG)
-        img.set_pixel_size(54)
+        if preferences:
+            key=app.get_string('Icon') if app else 'org.xfce.settings.editor'
+            pix=glossy_icon(key or 'preferences-system')
+            img=Gtk.Image.new_from_pixbuf(pix.scale_simple(54,54,GdkPixbuf.InterpType.BILINEAR))
+        else:
+            img=Gtk.Image.new_from_gicon(app.get_icon() or Gio.ThemedIcon.new('application-x-executable'),Gtk.IconSize.DIALOG)
+            img.set_pixel_size(54)
         tile.add(img)
         caption=Gtk.Label(label=name,max_width_chars=12)
         caption.set_line_wrap(True);caption.set_lines(2);caption.set_ellipsize(3);caption.set_justify(Gtk.Justification.CENTER)
@@ -3040,7 +3041,7 @@ def launcher(dock):
     def watch():
         if dock.launcher_window is w:w.connect('focus-out-event',lambda *_:w.destroy())
         return False
-    GLib.timeout_add(260,watch)
+    if not preferences:GLib.timeout_add(260,watch)
     animate=screen.is_composited() and Gtk.Settings.get_default().get_property('gtk-enable-animations')
     if animate:w.set_opacity(.05)
     w.show_all();w.present();lens.grab_focus()
@@ -3051,6 +3052,7 @@ def launcher(dock):
             win.set_opacity(1-.95*(1-t)**3)
             return t<1
         w.add_tick_callback(fade)
+    return w
 
 def covers_monitor(screen,monitor):
     a,b,w,h=monitor
