@@ -1987,9 +1987,14 @@ def software_download(key,force=False):
 SYSTEM_PACKAGE='evms-system-automation'
 SYSTEM_VERSION='1.0.0-1'
 SYSTEM_TIMER='evms-system-automation.timer'
+DEVICE_PROFILE=channel.device_profile()
 SYSTEM_ROOT=P/'system-automation'
+if DEVICE_PROFILE:SYSTEM_ROOT=SYSTEM_ROOT/DEVICE_PROFILE
 SYSTEM_URL='https://raw.githubusercontent.com/5nb4p5kdjc-droid/evms-ui/updates/system-automation.json'
 SYSTEM_IDENTITY='https://github.com/5nb4p5kdjc-droid/evms-ui/.github/workflows/release.yml@refs/heads/main'
+if DEVICE_PROFILE:
+    SYSTEM_URL=f'https://raw.githubusercontent.com/5nb4p5kdjc-droid/evms-ui/updates-{DEVICE_PROFILE}/system-automation.json'
+    SYSTEM_IDENTITY=f'https://github.com/5nb4p5kdjc-droid/evms-ui/.github/workflows/device-release.yml@refs/heads/devices/{DEVICE_PROFILE}'
 def system_installed():
     try:return software_installed(SYSTEM_PACKAGE)
     except (OSError,sp.SubprocessError):return ''
@@ -2042,7 +2047,10 @@ def system_package_prepare():
                     cwd=stage,check=True,timeout=90,stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL,
                     env={'HOME':str(Path.home()),'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'})
                 data=json.loads(env['payload'])
-                if (set(data)!=set(('schema','product','version','issued','sha256','deb')) or data['schema']!=1
+                expected={'schema','product','version','issued','sha256','deb'}
+                if DEVICE_PROFILE:expected.add('device')
+                if (set(data)!=expected or data['schema']!=(2 if DEVICE_PROFILE else 1)
+                    or (DEVICE_PROFILE and data.get('device')!=DEVICE_PROFILE)
                     or data['product']!=SYSTEM_PACKAGE or data['version']!=SYSTEM_VERSION or type(data['issued'])!=int
                     or not -900<=time.time()-data['issued']<=45*86400):raise ValueError('Systempaketversion oder Signaturalter nicht freigegeben.')
                 binary=base64.b64decode(data['deb'],validate=True)

@@ -2,6 +2,9 @@
 from pathlib import Path
 import datetime, email.utils, gzip, hashlib, subprocess, sys
 p=Path(sys.argv[1]).resolve()
+if len(sys.argv)!=3 or sys.argv[2] not in ('acer','mac-mini'):
+    raise SystemExit('Specify an explicit device: acer or mac-mini')
+device=sys.argv[2]
 if p.exists(): raise SystemExit('Choose a new build folder')
 p.mkdir()
 ui=Path('ui')
@@ -36,7 +39,7 @@ version=re.search(r'^Version: (.+)$',control,re.M)[1]
 if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+-[0-9]+',version):
     raise ValueError('Unexpected version format')
 files={f.name:f.read_text(encoding='utf-8') for f in (ui/'usr/lib/evms-ui').iterdir()}
-data=dict(schema=1,product='evms-ui',version=version,issued=int(time.time()),files=files)
+data=dict(schema=2,product='evms-ui',device=device,version=version,issued=int(time.time()),files=files)
 (p/'payload.json').write_text(json.dumps(data,ensure_ascii=False,sort_keys=True),encoding='utf-8')
 
 
@@ -68,5 +71,15 @@ assert subprocess.check_output(['dpkg-deb','-f',str(sysdeb),'Package'],text=True
 sysversion=subprocess.check_output(['dpkg-deb','-f',str(sysdeb),'Version'],text=True).strip()
 import base64
 binary=sysdeb.read_bytes()
-(p/'system-payload.json').write_text(json.dumps(dict(schema=1,product='evms-system-automation',version=sysversion,issued=int(time.time()),
+(p/'system-payload.json').write_text(json.dumps(dict(schema=2,product='evms-system-automation',device=device,version=sysversion,issued=int(time.time()),
     sha256=hashlib.sha256(binary).hexdigest(),deb=base64.b64encode(binary).decode('ascii')),sort_keys=True),encoding='utf-8')
+
+# The root-owned updater is a separate, signed, manually installed bootstrap.
+# It is never executed by the UI and is not included in its four-file payload.
+source=Path('client/updates.py').read_text(encoding='utf-8')
+if not re.search(r"^DEVICE="+repr(device)+r"$",source,re.M):
+    raise ValueError('Updater and release device do not match')
+compile(source,'updates.py','exec')
+(p/'bootstrap-payload.json').write_text(json.dumps(dict(schema=1,product='evms-device-updater',
+    device=device,issued=int(time.time()),sha256=hashlib.sha256(source.encode()).hexdigest(),source=source),
+    sort_keys=True),encoding='utf-8')

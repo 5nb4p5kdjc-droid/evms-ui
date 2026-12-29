@@ -1772,7 +1772,7 @@ class Center(Gtk.Window):
             self.action(title,lambda url=url:self.launch("xdg-open",url))
         self.page("Updates")
         self.note("EVMS  ·  "+(package_version() or "2.3.5-1")+"  ·  Debian 13")
-        self.note("Programmupdates · alle 15 Minuten über GitHub")
+        self.note("Programmupdates · alle 15 Minuten über GitHub"+(" · "+channel.device_profile() if channel.device_profile() else ""))
         if Path("/usr/lib/evms-desktop/updates.py").exists() and active():
             self.program=Gtk.Label(xalign=0)
             self.program.set_line_wrap(True)
@@ -1786,7 +1786,7 @@ class Center(Gtk.Window):
         else:
             self.note("Für signierte Programmupdates benötigst du die Sitzung EVMS Desktop ab 2.3.3.")
         if active():
-            self.note("Design und Anordnung · jede Minute")
+            self.note("Design und Anordnung · lokal" if channel.device_profile() else "Design und Anordnung · jede Minute")
             self.online=Gtk.Label(xalign=0)
             self.online.set_max_width_chars(52)
             self.online.set_line_wrap(True)
@@ -1796,7 +1796,7 @@ class Center(Gtk.Window):
             self.box.add(self.toggle)
             self.update_info()
             GLib.timeout_add_seconds(2,self.update_info)
-            self.action("Änderungen jetzt abrufen",lambda:store(channel.TRIGGER,"1"))
+            if not channel.device_profile():self.action("Änderungen jetzt abrufen",lambda:store(channel.TRIGGER,"1"))
             self.action("Abruf pausieren und Xfce-Leiste nutzen",self.resetdock)
         self.note("System und lokale Installation")
         self.action("Debian-Updates anzeigen",lambda:self.launch("gpk-update-viewer"))
@@ -2037,7 +2037,7 @@ class Center(Gtk.Window):
                 if self.dialog("Systemautomation einmalig installieren? Danach darf der root-eigene Debian-Dienst ONLYOFFICE und nötige Paketabhängigkeiten automatisch installieren und aktualisieren. Andere Programme bleiben ausgeschlossen. Die System-Paketverwaltung fragt jetzt nach Administratorrechten.",True):
                     try:self.launch("gdebi-gtk",str(surface.SYSTEM_ROOT/"system.deb"))
                     except FileNotFoundError:
-                        self.dialog('GDebi fehlt. Installiere das bereits geprüfte Paket im Terminal: sudo apt install "$HOME/.config/evms-desktop/system-automation/system.deb"')
+                        self.dialog('GDebi fehlt. Installiere das bereits geprüfte Paket im Terminal: sudo apt install '+__import__('shlex').quote(str(surface.SYSTEM_ROOT/'system.deb')))
             else:surface.system_package_schedule()
         except (OSError,ValueError,sp.SubprocessError) as err:self.dialog(str(err))
 
@@ -2143,6 +2143,11 @@ class Center(Gtk.Window):
             line=info.read_text() if info.exists() else "Erste Prüfung steht aus"
             self.program.set_text("GitHub · "+("Pausiert · " if paused else "")+line)
             self.program_toggle.set_label("Programmupdates aktivieren" if paused else "Programmupdates pausieren")
+        if channel.device_profile():
+            self.toggle.set_label("Gemeinsamer Designabruf deaktiviert")
+            self.toggle.set_sensitive(False)
+            self.online.set_text("Design bleibt lokal · "+channel.device_profile())
+            return True
         off=channel.PAUSED.exists() or not channel.ENABLED.exists()
         self.toggle.set_label("Fernabruf aktivieren" if off else "Fernabruf pausieren")
         status=channel.STATUS.read_text() if channel.STATUS.exists() else "Erster Abgleich steht aus."
@@ -2150,6 +2155,7 @@ class Center(Gtk.Window):
         return True
 
     def toggle_sync(self,*args):
+        if channel.device_profile():return
         if channel.PAUSED.exists() or not channel.ENABLED.exists():
             channel.enable()
         else: store(channel.PAUSED,"1")

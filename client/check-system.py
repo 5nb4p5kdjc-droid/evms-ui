@@ -1,7 +1,8 @@
 """Verify separately signed, explicitly installable system package without installing it."""
 import base64, hashlib, json, pathlib, subprocess, tempfile
 p=json.loads(pathlib.Path('system-payload.json').read_text())
-assert p['schema']==1 and p['product']=='evms-system-automation'
+import sys
+assert p['schema']==2 and p['device']==sys.argv[1] and p['product']=='evms-system-automation'
 deb=base64.b64decode(p['deb'],validate=True)
 assert hashlib.sha256(deb).hexdigest()==p['sha256']
 with tempfile.TemporaryDirectory() as d:

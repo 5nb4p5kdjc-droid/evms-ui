@@ -141,7 +141,11 @@ def layout_release(release):
     if changes:merge_layout(**changes)
     glass.write(LAYOUT_HISTORY,json.dumps(release))
 
+def device_profile():
+    return os.environ.get('EVMS_DEVICE') if os.environ.get('EVMS_DEVICE') in ('acer','mac-mini') else None
+
 def enroll():
+    if device_profile():return
     # A previous pause or a linked local design takes precedence.
     if not ENABLED.exists() and not PAUSED.exists() and not (P/'design-source.txt').exists():
         enable()
@@ -178,7 +182,7 @@ def apply_release(release,current,save,wallpaper,composited):
     glass.write(LAST,json.dumps(release))
     
 def update(current,save,wallpaper,composited):
-    if PAUSED.exists(): return
+    if device_profile() or PAUSED.exists(): return
     try:
         with (P/'design.lock').open('a') as f:
             fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -193,6 +197,7 @@ def update(current,save,wallpaper,composited):
 
 def timer(current,save,wallpaper,composited):
     import threading
+    if device_profile():return
     enroll()
     if ENABLED.exists(): pause_old()
     next_check=0
@@ -210,6 +215,7 @@ def timer(current,save,wallpaper,composited):
 
 ENABLED=P/'.design-auto'
 def enable():
+    if device_profile():return
     pause_old()
     glass.write(ENABLED,'2')
     PAUSED.unlink(missing_ok=True)
