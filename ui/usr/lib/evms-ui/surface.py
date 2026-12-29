@@ -127,18 +127,190 @@ def card(c,key,w,h,day,usage,note):
         text(c,'+',w-45,35,23,(1,.85,.48,1))
 
 EVENTS=P/'termine.json'
-def events():
-    if not EVENTS.exists():return []
-    rows=json.loads(EVENTS.read_text())
+def event_rows():
+    rows=channel.read(EVENTS,[])
     if not isinstance(rows,list):raise ValueError()
-    for row in rows:
-        stamp,title=row
-        datetime.datetime.strptime(stamp,'%Y-%m-%d %H:%M')
-        if not isinstance(title,str):raise ValueError()
+    for r in rows:
+        if not isinstance(r,list) or len(r) not in (2,3) or not all(isinstance(s,str) for s in r):raise ValueError()
+        datetime.datetime.strptime(r[0],'%Y-%m-%d %H:%M')
+        if len(r)==3:
+            d=json.loads(r[2])
+            if not isinstance(d,dict) or not all(isinstance(v,str) for v in d.values()):raise ValueError()
     return sorted(rows)
+
+def events():
+    return [r[:2] for r in event_rows()]
 
 def save_events(rows):
     glass.write(EVENTS,json.dumps(sorted(rows),ensure_ascii=False))
+
+def appointment(title,date,start,end,place,notes):
+    day=datetime.datetime.strptime(date.strip(),'%d.%m.%Y')
+    hm=lambda t:datetime.datetime.strptime(t.strip(),'%H:%M').strftime('%H:%M')
+    start=hm(start)
+    end=hm(end) if end.strip() else ''
+    if not title.strip() or (end and end<=start):raise ValueError()
+    row=[day.strftime('%Y-%m-%d ')+start,title.strip()]
+    if end or place or notes:row.append(json.dumps(dict(end=end,place=place,notes=notes),ensure_ascii=False))
+    return row
+
+def place_labels(data):
+    labels=[]
+    for feature in data['features'][:6]:
+        p=feature['properties']
+        fields=[p.get('name'),' '.join(filter(None,[p.get('street'),p.get('housenumber')])),
+                ' '.join(filter(None,[p.get('postcode'),p.get('city') or p.get('town')])),p.get('country')]
+        label=', '.join(dict.fromkeys(filter(None,fields)))
+        if label and label not in labels:labels.append(label)
+    return labels
+
+def focus_image(shot):
+    if not shot:return None
+    # Average the source area, then interpolate twice to suppress the sampling grid.
+    w,h=shot.get_width(),shot.get_height()
+    for scale in (12,20,3):
+        shot=shot.scale_simple(max(1,w//scale),max(1,h//scale),GdkPixbuf.InterpType.BILINEAR)
+    return shot
+
+def command(label,fn):
+    button=Gtk.Button(label=label)
+    button.connect('clicked',lambda *_:fn())
+    return button
+
+def local_style(widget,css):
+    provider=Gtk.CssProvider()
+    provider.load_from_data(css.encode())
+    widget.get_style_context().add_provider(provider,800)
+
+class CalendarSheet:
+    def __init__(self,tile,day):
+        import urllib.parse,threading,urllib.request
+        self.tile=tile
+        self.win=w=Gtk.Window(title='Termine')
+        self.original=None
+        self.serial=0
+        self.alive=True
+        box=tool_box(w)
+        box.set_halign(Gtk.Align.CENTER);box.set_valign(Gtk.Align.CENTER)
+        local_style(box,'box {background:rgba(34,40,52,0.94);border:1px solid rgba(255,255,255,.32);border-radius:24px;padding:20px;box-shadow:0 12px 30px rgba(0,0,0,.32);}')
+        def line():
+            row=Gtk.Box(spacing=8)
+            box.pack_start(row,False,False,0)
+            return row
+        def label(parent,text):
+            l=Gtk.Label(label=text,xalign=0,ellipsize=3,max_width_chars=52)
+            local_style(l,'label {color:#ebf1ff;}')
+            parent.pack_start(l,True,True,0)
+            return l
+        head=line()
+        label(head,'Termine  ·  '+day.strftime('%d.%m.%Y'))
+        head.add(command('Schließen',w.destroy))
+        scroll=Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
+        scroll.set_min_content_height(68)
+        items=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=4)
+        scroll.add(items);box.pack_start(scroll,True,True,0)
+        def entry(parent,hint,n,value=''):
+            field=Gtk.Entry(placeholder_text=hint,width_chars=n,text=value)
+            field.set_tooltip_text(hint)
+            parent.pack_start(field,True,True,0)
+            return field
+        title=entry(line(),'Titel des Termins',18)
+        times=line()
+        date=entry(times,'TT.MM.JJJJ',10,day.strftime('%d.%m.%Y'))
+        start=entry(times,'Beginn',5,'09:00')
+        end=entry(times,'Ende',5)
+        location=line()
+        place=entry(location,'Standort oder Adresse',16)
+        status=label(line(),'Online-Suche sendet nur den Ort an Photon · © OpenStreetMap-Mitwirkende')
+        suggestions=Gtk.Popover.new(place)
+        suggestions.set_modal(False)
+        choices=Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        suggestions.add(choices)
+        w.connect('destroy',lambda *_:suggestions.destroy())
+        def select(s):
+            place.handler_block(change_id)
+            place.set_text(s)
+            place.handler_unblock(change_id)
+            suggestions.popdown()
+        online=Gtk.CheckButton(label='Ortsvorschläge online')
+        local_style(online.get_child(),'label {color:white;}')
+        line().add(online)
+        online.set_tooltip_text('Suchtext an Photon senden · © OpenStreetMap-Mitwirkende')
+        def deliver(token,labels):
+            if self.alive and token==self.serial:
+                for s in labels:
+                    b=command(s,lambda s=s:select(s))
+                    b.get_child().set_max_width_chars(55)
+                    b.get_child().set_ellipsize(3)
+                    b.set_tooltip_text(s);choices.add(b)
+                if labels:
+                    choices.show_all();suggestions.popup()
+                status.set_text('Vorschlag auswählen · © OpenStreetMap' if labels else 'Keine Treffer oder offline. Freie Eingabe möglich.')
+            return False
+        def search(token,q):
+            if not self.alive or token!=self.serial:return False
+            def worker():
+                try:
+                    url='https://photon.komoot.io/api/?'+urllib.parse.urlencode(dict(q=q,lang='de',limit=6))
+                    req=urllib.request.Request(url,headers={'User-Agent':'EVMS-Desktop/2.7 (calendar)'})
+                    with urllib.request.urlopen(req,timeout=5) as res:labels=place_labels(json.loads(res.read(262144)))
+                except (OSError,ValueError,TypeError,KeyError,AttributeError):labels=[]
+                GLib.idle_add(deliver,token,labels)
+            threading.Thread(target=worker,daemon=True).start()
+            return False
+        def changed(*_):
+            self.serial+=1;suggestions.popdown()
+            for item in choices.get_children():item.destroy()
+            q=place.get_text().strip()
+            if online.get_active() and len(q)>=3:
+                GLib.timeout_add(650,search,self.serial,q)
+        change_id=place.connect('changed',changed);online.connect('toggled',changed)
+        def navigate():
+            q=place.get_text().strip()
+            if q:sp.Popen(['xdg-open','https://www.google.com/maps/dir/?api=1&'+urllib.parse.urlencode({'destination':q})])
+        location.add(command('Route',navigate))
+        notes=entry(line(),'Notizen zum Termin',20)
+        fields=[title,date,start,end,place,notes]
+        def edit(row=None):
+            self.original=row
+            online.set_active(False);changed()
+            meta=json.loads(row[2]) if row and len(row)>2 else {}
+            stamp=datetime.datetime.strptime(row[0],'%Y-%m-%d %H:%M') if row else datetime.datetime.combine(day,datetime.time(9))
+            for f,v in zip(fields,[row[1] if row else '',stamp.strftime('%d.%m.%Y'),stamp.strftime('%H:%M')]+[meta.get(k,'') for k in ('end','place','notes')]):f.set_text(v)
+            delete.set_sensitive(bool(row));delete.set_label('Löschen')
+            title.grab_focus()
+        def save(remove=False):
+            if remove and delete.get_label()=='Löschen':delete.set_label('Wirklich löschen?');return
+            try:new=None if remove else appointment(*(f.get_text() for f in fields))
+            except ValueError:status.set_text('Titel, Datum und Uhrzeiten prüfen. Ende muss nach Beginn liegen.');return
+            try:
+                rows=event_rows()
+                if self.original:rows.remove(self.original)
+                if new and new not in rows:rows.append(new)
+                save_events(rows)
+            except (ValueError,TypeError,OSError):status.set_text('Termine geändert oder nicht lesbar. Bitte erneut öffnen.');return
+            if new:tile.day=datetime.date.fromisoformat(new[0][:10])
+            tile.win.queue_draw();w.destroy()
+        actions=line()
+        actions.add(command('Neu',edit))
+        delete=command('Löschen',lambda:save(True));actions.add(delete)
+        actions.pack_end(command('Speichern',save),False,False,0)
+        try:
+            for r in event_rows():
+                if r[0][:10]!=day.isoformat():continue
+                b=command(r[0][-5:]+'    '+r[1],lambda r=r:edit(r))
+                b.get_child().set_ellipsize(3);b.get_child().set_xalign(0)
+                items.pack_start(b,False,False,0)
+        except (ValueError,OSError,TypeError):status.set_text('Termine konnten nicht gelesen werden.')
+        def close(*_):
+            self.alive=False;tile.sheet=None
+        w.connect('destroy',close)
+        w.connect('key-press-event',lambda _,e:(w.destroy(),True)[1] if e.keyval==Gdk.KEY_Escape else False)
+        QuickPages.focus(self,w)
+        w.show_all();w.present();edit()
+
+
 
 def read_note():
     return NOTE.read_text() if NOTE.exists() else ''
@@ -314,7 +486,7 @@ class QuickPages:
                 c.save()
                 c.scale(win.get_allocated_width()/pix.get_width(),win.get_allocated_height()/pix.get_height())
                 Gdk.cairo_set_source_pixbuf(c,pix,0,0)
-                c.get_source().set_filter(cairo.FILTER_NEAREST)
+                c.get_source().set_filter(cairo.FILTER_BILINEAR)
                 c.paint();c.restore()
             c.set_source_rgba(.04,.05,.1,.48 if pix else 1)
             c.paint()
@@ -328,7 +500,7 @@ class QuickPages:
                 win.connect('delete-event',lambda *_: (w.close(),True)[1])
             try:
                 shot=Gdk.pixbuf_get_from_window(screen.get_root_window(),g.x,g.y,g.width,g.height)
-                pix=shot.scale_simple(max(1,g.width//18),max(1,g.height//18),GdkPixbuf.InterpType.BILINEAR) if shot else None
+                pix=focus_image(shot)
             except (GLib.Error,RuntimeError):pix=None
             win.set_app_paintable(True)
             win.set_decorated(False)
@@ -524,6 +696,10 @@ class Tile:
             self.error=False
         except OSError:self.error=True
         self.win.queue_draw()
+    def open_sheet(self,day):
+        if getattr(self,'sheet',None):self.sheet.win.present();return
+        self.day=day
+        self.sheet=CalendarSheet(self,day)
     def agenda(self,day):
         self.day=day
         self.editing=True
@@ -568,7 +744,7 @@ class Tile:
             self.when.grab_focus();self.when.select_region(0,-1);return
         row=[self.day.isoformat()+' '+hm,title]
         try:
-            rows=events()
+            rows=event_rows()
             if row not in rows:save_events(rows+[row])
         except (ValueError,OSError,TypeError):
             self.error=True;self.win.queue_draw();return
@@ -577,7 +753,7 @@ class Tile:
     def remove_event(self,button,row):
         if button.get_label()=='×':button.set_label('Löschen?');return
         try:
-            rows=events()
+            rows=event_rows()
             rows.remove(row)
             save_events(rows)
         except (ValueError,OSError,TypeError):
@@ -604,7 +780,7 @@ class Tile:
                     if not self.editing:
                         i,j=int((e.x-16)//30),int((e.y-63)//21)
                         weeks=calendar.Calendar().monthdayscalendar(self.day.year,self.day.month)
-                        if 0<=i<7 and 0<=j<len(weeks) and weeks[j][i]:self.agenda(self.day.replace(day=weeks[j][i]))
+                        if 0<=i<7 and 0<=j<len(weeks) and weeks[j][i]:self.open_sheet(self.day.replace(day=weeks[j][i]))
                     return False
             self.origin=(e.x_root,e.y_root)
             self.drag=(int(e.x),int(e.y))
@@ -1431,6 +1607,116 @@ def icon(key):
         if key.startswith('/'):return GdkPixbuf.Pixbuf.new_from_file_at_scale(key,96,96,True)
         return Gtk.IconTheme.get_default().load_icon(key,96,Gtk.IconLookupFlags.FORCE_SIZE)
     except (GLib.Error,ValueError,TypeError):return None
+def glossy_icon(name,folder=False):
+    import hashlib
+    surface=cairo.ImageSurface(cairo.FORMAT_ARGB32,72,72)
+    c=cairo.Context(surface)
+    def rounded(x,y,w,h,r):
+        c.new_sub_path()
+        for i,(a,b) in enumerate(((x+w-r,y+r),(x+w-r,y+h-r),(x+r,y+h-r),(x+r,y+r))):
+            c.arc(a,b,r,(i-1)*math.pi/2,i*math.pi/2)
+        c.close_path()
+    def shade(top,bottom,y=4):
+        gradient=cairo.LinearGradient(0,y,0,66)
+        gradient.add_color_stop_rgb(0,*top);gradient.add_color_stop_rgb(1,*bottom)
+        c.set_source(gradient);c.fill()
+    if folder:
+        rounded(3,10,30,20,5);c.set_source_rgb(1,.70,.16);c.fill()
+        rounded(3,16,64,45,5);shade((1,.78,.28),(.9,.56,.05))
+        rounded(8,21,54,30,3);c.set_source_rgb(1,1,.97);c.fill()
+        rounded(3,26,64,37,4);shade((1,.94,.62),(1,.73,.11),26)
+    else:
+        colors=[(.12,.48,.97),(.48,.25,.92),(.96,.27,.25),(.05,.68,.48),(.96,.52,.06),(.28,.34,.43)]
+        base=colors[hashlib.sha256(name.encode()).digest()[0]%len(colors)]
+        for r in range(3,0,-1):
+            rounded(5-r,7-r,62+2*r,62+2*r,16+r);c.set_source_rgba(0,0,0,.065);c.fill()
+        rounded(5,3,62,62,16)
+        shade(tuple(.36+.64*x for x in base),tuple(.82*x for x in base))
+        rounded(6,4,60,60,15);c.set_line_width(1);c.set_source_rgba(1,1,1,.35);c.stroke()
+    paths={
+        'display':'M3 4H21V17H3Z M12 17V21M7 21H17',
+        'xfdesktop':'M2 4H22V20H2Z M3 18L9 10L14 16L17 12L22 18 M16 8h1',
+        'keyboard':'M1 5H23V19H1Z M5 9h.2M9 9h.2M13 9h.2M17 9h.2M6 12h.2M10 12h.2M14 12h.2M18 12h.2M8 15h8',
+        'mouse':'M6 9a6 6 0 0 1 12 0v6a6 6 0 0 1-12 0Z M12 6V10',
+        'editor':'M3 6H8M12 6H21M3 12H14M18 12H21M3 18H6M10 18H21 M9 4V8M15 10V14M7 16V20',
+        'session':'M12 2V11M7 5A9 9 0 1 0 17 5',
+        'panel':'M3 4H21V20H3Z M3 14H21M7 17h.1M11 17h.1M15 17h.1',
+        'terminal-settings':'M4 5L11 12L4 19M13 19H21',
+        'accessibility':'M10 4a2 2 0 1 0 4 0a2 2 0 1 0-4 0M3 8L12 10L21 8M12 10V14L7 22M12 14L17 22',
+        'default-applications':'M3 4H21V20H3Z M7 12L11 16L17 9',
+        'workspaces':'M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM14 14h7v7h-7Z',
+        'xfwm4':'M2 5H22V20H2Z M2 10H22M6 7.5h.2',
+        'appearance':'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18ZM12 3V21M15 5V19M18 7V17',
+        'color':'M6 9a6 6 0 1 0 12 0a6 6 0 1 0-12 0M2 15a6 6 0 1 0 12 0a6 6 0 1 0-12 0M10 15a6 6 0 1 0 12 0a6 6 0 1 0-12 0',
+        'mousepad':'M5 3H19V21H5ZM8 8H16M8 12H16M8 16H13',
+        'thunar':'M2 6H9L12 9H22V20H2Z',
+        'go-down':'M12 2V21M4 13L12 21L20 13',
+        'text-x-generic':'M5 2H15L20 7V22H5ZM9 11H16M9 15H16M9 19H14',
+        'audio-x-generic':'M9 18V6L20 3V16M9 18A3 3 0 1 1 6 15H9M20 16A3 3 0 1 1 17 13H20',
+        'video-x-generic':'M2 5H15V19H2ZM15 10L22 6V18L15 14',
+        'user-home':'M2 12L12 3L22 12M5 10V21H19V10',
+    }
+    paths.update({'xfwm4-tweaks':paths['editor'],'image-x-generic':paths['xfdesktop'],'user-desktop':paths['display']})
+    if name:
+        d=paths.get(name.split('.')[-1],paths['editor'])
+        stroke='#1471c9' if folder else '#ffffff'
+        if folder:
+            rounded(37,34,33,35,7);c.set_source_rgba(1,1,1,.95);c.fill()
+        svg=f'<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><path d="{d}" fill="none" stroke="{stroke}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        loader=GdkPixbuf.PixbufLoader.new_with_type('svg')
+        side=29 if folder else 44
+        loader.set_size(side,side);loader.write(svg.encode());loader.close()
+        data=loader.get_pixbuf().save_to_bufferv('png',[],[])[1]
+        symbol=cairo.ImageSurface.create_from_png(io.BytesIO(data))
+        c.set_source_surface(symbol,39 if folder else 14,37 if folder else 12);c.paint()
+    buf=io.BytesIO();surface.write_to_png(buf)
+    loader=GdkPixbuf.PixbufLoader.new_with_type('png')
+    loader.write(buf.getvalue());loader.close()
+    return loader.get_pixbuf()
+
+def settings_entries():
+    result=[]
+    for app in Gio.AppInfo.get_all():
+        categories=(app.get_categories() or '').split(';') if hasattr(app,'get_categories') else []
+        if 'X-XFCE-SettingsDialog' in categories and app.get_executable()!='xfce4-settings-manager':
+            result.append(app)
+    return sorted(result,key=lambda a:a.get_display_name().casefold())
+
+
+def settings_gallery():
+    win=Gtk.Window(title='Einstellungen')
+    win.set_default_size(780,560)
+    box=tool_box(win)
+    scroll=Gtk.ScrolledWindow()
+    scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
+    grid=Gtk.FlowBox()
+    grid.set_selection_mode(Gtk.SelectionMode.NONE)
+    grid.set_min_children_per_line(1);grid.set_max_children_per_line(5)
+    grid.set_valign(Gtk.Align.START)
+    scroll.add(grid);box.pack_start(scroll,True,True,0)
+    status=Gtk.Label(xalign=0,ellipsize=3)
+    def launch(app):
+        try:app.launch([],None)
+        except GLib.Error as err:status.set_text(str(err))
+    for app in settings_entries():
+        b=command(app.get_display_name(),lambda a=app:launch(a))
+        b.set_relief(Gtk.ReliefStyle.NONE)
+        b.set_tooltip_text(app.get_display_name())
+        b.get_child().set_ellipsize(3);b.get_child().set_max_width_chars(17)
+        pix=glossy_icon(app.get_string('Icon') or 'preferences-system')
+        b.set_image(Gtk.Image.new_from_pixbuf(pix));b.set_image_position(Gtk.PositionType.TOP);b.set_always_show_image(True)
+        grid.add(b)
+    box.pack_start(status,False,False,0)
+    box.pack_start(command('Xfce-Ansicht',lambda:sp.Popen(['xfce4-settings-manager'])),False,False,0)
+    win.show_all();win.present()
+    return win
+
+@functools.lru_cache(maxsize=24)
+def folder_icon(ico,size):
+    keys={'folder':'','folder-download':'go-down','folder-documents':'text-x-generic','folder-videos':'video-x-generic','folder-pictures':'image-x-generic','folder-music':'audio-x-generic','user-desktop':'user-desktop','user-home':'user-home'}
+    if ico not in keys:return None
+    return glossy_icon(keys[ico],True).scale_simple(size,size,GdkPixbuf.InterpType.BILINEAR)
+
 def pinned():
     result={'start':('Start',icon(str(BASE/'icons/windows.svg')),None)}
     for k in ORDER[1:]:
@@ -2560,6 +2846,7 @@ def launcher(dock):
                        app.get_commandline()=='/usr/bin/evms-center --office-launch '+kind),None)
             if kind and office_command():
                 launch_once(dock.opening_until,'office-'+kind,lambda:office_launch(kind))
+            elif app.get_id()=='xfce-settings-manager.desktop':settings_gallery()
             else:app.launch([],None)
         except (OSError,ValueError,GLib.Error) as err:dock.pin_error(err)
     apps=sorted((app for app in Gio.AppInfo.get_all() if app.should_show()),key=lambda app:app.get_display_name().casefold())
@@ -3110,7 +3397,7 @@ class Dock:
             task.activate(tm)
     def press(self,w,e):
         if e.button==3:
-            actions=[('Schreibtisch anzeigen',self.show_desktop),('EVMS-Schere · Bildschirmausschnitt',lambda:GLib.timeout_add(260,snip)),('EVMS-Zentrale',settings),('Alle Anwendungen',lambda:launcher(self)),('EVMS Office',office_menu),('Druckcenter',lambda:sp.Popen(['/usr/bin/evms-center','--printers']))]
+            actions=[('Einstellungen',settings_gallery),('Schreibtisch anzeigen',self.show_desktop),('EVMS-Schere · Bildschirmausschnitt',lambda:GLib.timeout_add(260,snip)),('EVMS-Zentrale',settings),('Alle Anwendungen',lambda:launcher(self)),('EVMS Office',office_menu),('Druckcenter',lambda:sp.Popen(['/usr/bin/evms-center','--printers']))]
             active=self.screen.get_active_window()
             if active and active.is_fullscreen():
                 actions.insert(0,('Vollbild beenden',lambda:active.set_fullscreen(False)))
@@ -3478,7 +3765,7 @@ def curtain():
     windows=[]
     rs=rects()
     if not rs:return
-    main=primary(rs,load().get('side'))
+    main=rs[0]
     try:logo=cairo.ImageSurface.create_from_png('/usr/share/plymouth/themes/evms/mark.png')
     except (OSError,cairo.Error):logo=None
     def draw(w,c):
@@ -3500,19 +3787,30 @@ def curtain():
         c.set_source_rgb(1,1,1);c.move_to((W-length)/2,y);c.rel_line_to(length*progress,0);c.stroke()
         return True
     finish=None
-    for a,b,W,H in rs:
-        w=Gtk.Window(type=Gtk.WindowType.POPUP)
-        w.set_accept_focus(False)
-        w.set_focus_on_map(False)
-        w.set_app_paintable(True)
-        w.set_keep_above(True)
-        w.main=(a,b,W,H)==main
-        w.connect('draw',draw)
-        w.set_default_size(W,H)
-        w.move(a,b)
-        w.show_all()
-        w.get_window().input_shape_combine_region(cairo.Region(),0,0)
-        windows.append(w)
+    def sync_outputs():
+        nonlocal main
+        monitors=list(dict.fromkeys(rects()))
+        if not monitors:return
+        main=monitors[0]
+        for win in windows[:]:
+            if win.area not in monitors:
+                windows.remove(win);win.destroy()
+        for area in monitors:
+            win=next((x for x in windows if x.area==area),None)
+            if win is None:
+                a,b,width,height=area
+                win=Gtk.Window(type=Gtk.WindowType.POPUP)
+                win.area=area
+                win.set_accept_focus(False);win.set_focus_on_map(False)
+                win.set_app_paintable(True);win.set_keep_above(True)
+                win.connect('draw',draw)
+                win.set_default_size(width,height);win.move(a,b)
+                windows.append(win)
+            win.main=area==main
+            win.show_all();win.queue_draw()
+            win.get_window().input_shape_combine_region(cairo.Region(),0,0)
+    sync_outputs()
+    Gdk.Screen.get_default().connect('monitors-changed',lambda *_:sync_outputs())
     def tick():
         nonlocal finish
         now=time.monotonic()
@@ -3528,7 +3826,7 @@ def curtain():
                     marker.unlink(missing_ok=True)
                     Gtk.main_quit()
                     return False
-                if w.get_screen().is_composited():w.set_opacity(1-(now-finish)/.5)
+                if w.main and w.get_screen().is_composited():w.set_opacity(1-(now-finish)/.5)
         return True
     GLib.timeout_add(32,tick)
     Gtk.main()

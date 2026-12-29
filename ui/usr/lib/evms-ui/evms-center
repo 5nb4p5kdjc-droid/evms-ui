@@ -1510,6 +1510,8 @@ class FolderWindow(Gtk.Window):
             self.button(side,label,lambda key=key:self.show_section(key),ico)
         side.pack_start(Gtk.Separator(),False,False,6)
         for name,path,ico in folder_places():self.button(side,name,lambda path=path:self.open_folder(path),ico)
+        self.button(side,'Persönlicher Ordner',lambda:self.open_folder(str(Path.home())),'user-home')
+        self.button(side,'Papierkorb',lambda:self.native('trash:///'),'user-trash')
         self.button(side,'Ordner wählen …',self.choose)
         area=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=8);body.pack_start(area,True,True,0)
         self.heading=Gtk.Label(xalign=0);area.pack_start(self.heading,False,False,0)
@@ -1520,7 +1522,9 @@ class FolderWindow(Gtk.Window):
         self.show_section('overview');self.show_all()
     def button(self,box,label,action,ico=None):
         b=Gtk.Button(label=label)
-        if ico:b.set_image(Gtk.Image.new_from_icon_name(ico,Gtk.IconSize.BUTTON));b.set_always_show_image(True)
+        if ico:
+            pix=surface.folder_icon(ico,22)
+            b.set_image(Gtk.Image.new_from_pixbuf(pix) if pix else Gtk.Image.new_from_icon_name(ico,Gtk.IconSize.BUTTON));b.set_always_show_image(True)
         b.connect('clicked',lambda *_:self.safe(action));box.pack_start(b,False,False,0);return b
     def safe(self,fn):
         try:return fn()
@@ -1543,7 +1547,9 @@ class FolderWindow(Gtk.Window):
         for name,info,ico,action in rows:
             b=Gtk.Button();b.set_size_request(160,70)
             content=Gtk.Box(spacing=10,border_width=6)
-            img=Gtk.Image.new_from_icon_name(ico,Gtk.IconSize.DIALOG);content.pack_start(img,False,False,0)
+            pix=surface.folder_icon(ico,52)
+            img=Gtk.Image.new_from_pixbuf(pix) if pix else Gtk.Image.new_from_icon_name(ico,Gtk.IconSize.DIALOG)
+            content.pack_start(img,False,False,0)
             col=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=3)
             text=Gtk.Label(label=name,xalign=0,ellipsize=Pango.EllipsizeMode.END,max_width_chars=24);col.add(text)
             if info:col.add(Gtk.Label(label=info,xalign=0,ellipsize=Pango.EllipsizeMode.END,max_width_chars=24))
@@ -1568,7 +1574,13 @@ class FolderWindow(Gtk.Window):
             if volume:action=lambda volume=volume:self.mount(volume)
             elif native:action=lambda uri=uri:self.open_folder(Gio.File.new_for_uri(uri).get_path())
             else:action=lambda uri=uri:self.native(uri)
-            result.append((name,'Verbinden' if volume else 'Verfügbar','network-server' if network else 'drive-removable-media',action))
+            info='Verbinden' if volume else 'Verfügbar'
+            if native and mount:
+                try:
+                    usage=__import__('shutil').disk_usage(mount.get_root().get_path())
+                    info=f'{usage.free/2**30:.1f} von {usage.total/2**30:.1f} GB frei'
+                except (TypeError,OSError):pass
+            result.append((name,info,'network-server' if network else 'drive-removable-media',action))
         return result
     def show_section(self,key):
         self.screen_name=key;self.path=None
@@ -1676,7 +1688,7 @@ class Center(Gtk.Window):
             self.action("Ton prüfen und Ausgabegerät wählen",self.audio_settings)
             self.action("Ordner System öffnen",lambda:self.launch("/usr/bin/evms-center","--files"))
             self.action("Energieversorgung · 1 Stunde",self.power_settings)
-            for title,cmd in [("Dock sichern oder wiederherstellen","xfce4-panel-profiles"),("Farben und Symbole","xfce4-appearance-settings"),("Netzwerkverbindungen","nm-connection-editor"),("Alle Xfce-Einstellungen","xfce4-settings-manager"),("Abmelden oder ausschalten","xfce4-session-logout")]:
+            for title,cmd in [("Dock sichern oder wiederherstellen","xfce4-panel-profiles"),("Farben und Symbole","xfce4-appearance-settings"),("Netzwerkverbindungen","nm-connection-editor"),("Alle Einstellungen","xfce4-settings-manager"),("Abmelden oder ausschalten","xfce4-session-logout")]:
                 self.action(title,lambda cmd=cmd:self.launch(*cmd.split()))
         else:
             self.page("Anmeldung")
@@ -2116,6 +2128,7 @@ class Center(Gtk.Window):
         return answer==Gtk.ResponseType.YES
 
     def launch(self,*cmd):
+        if cmd==('xfce4-settings-manager',):return surface.settings_gallery()
         sp.Popen(list(cmd))
 
     def reload(self):

@@ -902,3 +902,20 @@ with tempfile.TemporaryDirectory() as h:
     assert testdock.win is testdock.back
     print('PASS: quick pages, stopwatch, conditional media, launcher, toggle, desktop peek, monitor split')
 
+    # Exercise the new GTK entry points with an isolated home, no live location query.
+    cal=surface.Tile("calendar",api["paint"])
+    day=surface.datetime.date(2028,2,29)
+    with patch.object(surface,'EVENTS',Path(h)/'calendar-test.json'):
+        sample=surface.appointment('Probe','29.02.2028','09:00','10:00','Ort','Notiz')
+        surface.save_events([sample])
+        assert surface.events()==[sample[:2]]
+        assert surface.event_rows()==[sample]
+        cal.open_sheet(day)
+        assert cal.sheet.win.get_visible()
+        cal.sheet.win.destroy()
+        assert cal.sheet is None
+    cal.win.destroy()
+    assert surface.folder_icon('folder-download',52).get_width()==52
+    gallery=surface.settings_gallery()
+    gallery.destroy()
+    print('PASS: calendar details and settings gallery')
