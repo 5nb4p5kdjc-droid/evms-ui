@@ -464,14 +464,18 @@ with tempfile.TemporaryDirectory() as h:
     assert not history.favorite(str(child))
     monitor=Mock();monitor.get_mounts.return_value=[];monitor.get_volumes.return_value=[]
     filewin=api['FolderWindow'](history,monitor)
+    assert filewin.rows_by_key['overview'].get_style_context().has_class('current')
     filewin.open_folder(str(folder))
+    filewin.search.set_text('Fotos')
+    assert not filewin.rows_by_key['overview'].get_style_context().has_class('current')
+    assert filewin.groups[0].get_children()[0].get_child().terms=='fotos'
     assert filewin.path==str(folder) and media.read_text()=='unverändert'
     filewin.toggle_favorite();assert str(folder) in history.data['favorites']
     filewin.show_section('devices');assert filewin.path is None
     filewin.destroy();assert monitor.disconnect.call_count==5
     stock=b'[Desktop Entry]\nType=Application\nName=Dateien\nExec=thunar\nIcon=system-file-manager\n'
     migrated=surface.files_factory(stock)
-    assert b'Name=Ordner System' in migrated and b'Exec=/usr/bin/evms-center --files' in migrated and b'Icon=system-file-manager' in migrated
+    assert b'Name=Dateien' in migrated and b'Exec=/usr/bin/evms-center --files' in migrated and b'Icon=system-file-manager' in migrated
     with patch.object(surface,'BASE',Path(h)/'folder-stock'),patch.object(surface.GLib,'get_user_data_dir',return_value=str(Path(h)/'folder-menu')):
         rel='xfce4/panel/launcher-3/3.desktop'
         default=surface.BASE/'defaults'/rel;default.parent.mkdir(parents=True);default.write_bytes(stock)
@@ -919,6 +923,9 @@ with tempfile.TemporaryDirectory() as h:
         assert surface.event_rows()==[sample]
         cal.open_sheet(day)
         assert cal.sheet.win.get_visible()
+        rows=cal.sheet.win.get_child().get_children()
+        assert rows[0].get_children()[0].get_text()=='Termine'
+        assert [b.get_label() for b in rows[-1].get_children() if isinstance(b,Gtk.Button)][-2:]==['Schließen','Speichern']
         cal.sheet.win.destroy()
         assert cal.sheet is None
     cal.win.destroy()
@@ -934,6 +941,8 @@ with tempfile.TemporaryDirectory() as h:
     assert any(child.get_name()=='evms-programme-griff' for child in top.get_children())
     lens.clicked()
     assert not reveal.get_reveal_child()
+    strip=next(c for c in top.get_children() if isinstance(c,Gtk.Box))
+    assert [b.get_name() for b in strip.get_children()]==['evms-key-hide','evms-key-maximize','evms-key-close']
     gallery.destroy()
     print('PASS: calendar details and settings gallery')
 

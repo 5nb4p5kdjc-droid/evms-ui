@@ -1427,7 +1427,7 @@ def settings_icon(kind,size=34):
 
 def settings_action_icon(title,fallback):
     lower=title.casefold()
-    for words,kind in [(('ton ','audio','lautsprecher'),'Ton'),(('netzwerk','wlan'),'Netzwerk'),(('energie','ausschalten','standby'),'Energie'),(('ordner','dateimanager'),'Ordner'),(('druck','scanner'),'Drucker'),(('update','abrufen','aktualisier'),'Updates'),(('speichern','exportieren','sichern'),'Speichern'),(('farbe','design','hintergrund','symbol'),'Design'),(('office','schreiben','tabelle','präsentieren'),'Office')]:
+    for words,kind in [(('ton ','audio','lautsprecher'),'Ton'),(('netzwerk','wlan'),'Netzwerk'),(('energie','ausschalten','standby'),'Energie'),(('ordner','dateimanager','dateien öffnen'),'Ordner'),(('druck','scanner'),'Drucker'),(('update','abrufen','aktualisier'),'Updates'),(('speichern','exportieren','sichern'),'Speichern'),(('farbe','design','hintergrund','symbol'),'Design'),(('office','schreiben','tabelle','präsentieren'),'Office')]:
         if any(word in lower for word in words):return kind
     return fallback
 
@@ -1492,7 +1492,7 @@ def folder_devices(monitor):
 
 class FolderWindow(Gtk.Window):
     def __init__(self,history=None,monitor=None):
-        super().__init__(title='EVMS · Ordner System')
+        super().__init__(title='EVMS · Dateien')
         surface.glass_window(self)
         self.set_default_size(950,620);self.set_size_request(640,380)
         self.set_position(Gtk.WindowPosition.CENTER)
@@ -1501,24 +1501,77 @@ class FolderWindow(Gtk.Window):
         self.path=None;self.screen_name='overview';self.entries=[]
         self.handlers=[self.monitor.connect(signal,self.device_changed) for signal in ('mount-added','mount-removed','volume-added','volume-removed','volume-changed')]
         self.connect('destroy',self.close_monitor)
+        self.set_name('evms-files')
+        self.rows_by_key={}
+        self.groups=[]
+        self.bars={}
+        css=Gtk.CssProvider()
+        css.load_from_data(b"""
+        #evms-files #files-side button, #evms-files #files-content button {
+          background:transparent; color:white; box-shadow:none; border:none;
+          border-radius:0; border-left:3px solid transparent; padding:4px 8px;
+        }
+        #evms-files #files-side button:hover, #evms-files #files-content button:hover {
+          background:rgba(180,213,255,.13);
+        }
+        #evms-files #files-side button.current, #evms-files #files-side button:focus,
+        #evms-files #files-content button:focus {
+          background:rgba(105,178,255,.23); border-left-color:#8dd3ff;
+        }
+        #evms-files #files-content flowboxchild {padding:0;}
+        #evms-files #files-content progressbar trough {min-height:6px; background:#1b2636; border:none;}
+        #evms-files #files-content progressbar progress {min-height:6px; background:#6bbefe; border:none;}
+        #evms-files label.group-title {color:#b6dbff;font-weight:bold;}
+        #evms-files label.detail {color:#b7cce1;font-size:12px;}
+        """)
+        screen=self.get_screen()
+        Gtk.StyleContext.add_provider_for_screen(screen,css,760)
+        self.connect('destroy',lambda *_:Gtk.StyleContext.remove_provider_for_screen(screen,css))
         outer=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=12,border_width=17);self.add(outer)
         top=Gtk.Box(spacing=8);outer.pack_start(top,False,False,0)
-        brand=Gtk.Label(label='Ordner System',xalign=0);brand.set_markup('<span size="large" weight="bold">Ordner System</span>');top.pack_start(brand,True,True,0)
-        self.button(top,'Übersicht',lambda:self.show_section('overview'))
-        self.button(top,'Dateimanager öffnen',lambda:self.native(self.path or str(Path.home())))
-        body=Gtk.Box(spacing=18);outer.pack_start(body,True,True,0)
-        side=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=7);side.set_size_request(185,-1);body.pack_start(side,False,False,0)
-        for label,ico,key in [('Schnellzugriff','folder-symbolic','overview'),('Favoriten','starred-symbolic','favorites'),('Zuletzt geöffnet','document-open-recent-symbolic','recent'),('Geräte','drive-removable-media-symbolic','devices'),('Netzwerk','network-workgroup-symbolic','network')]:
-            self.button(side,label,lambda key=key:self.show_section(key),ico)
-        side.pack_start(Gtk.Separator(),False,False,6)
-        for name,path,ico in folder_places():self.button(side,name,lambda path=path:self.open_folder(path),ico)
-        self.button(side,'Persönlicher Ordner',lambda:self.open_folder(str(Path.home())),'user-home')
-        self.button(side,'Papierkorb',lambda:self.native('trash:///'),'user-trash')
-        self.button(side,'Ordner wählen …',self.choose)
+        brand=Gtk.Label(xalign=0);brand.set_markup('<span size="large" weight="bold">Dateien</span>');top.pack_start(brand,True,True,0)
+        self.search=Gtk.SearchEntry(placeholder_text='Ansicht durchsuchen',width_chars=18)
+        self.search.connect('changed',self.filter_rows)
+        top.add(self.search)
+        self.button(top,'In Thunar öffnen',lambda:self.native(self.path or str(Path.home())))
+        body=Gtk.Box(spacing=14);outer.pack_start(body,True,True,0)
+        side=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=1)
+        side.set_name('files-side')
+        pane=Gtk.ScrolledWindow()
+        pane.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
+        pane.set_size_request(200,-1);pane.add(side)
+        body.pack_start(pane,False,False,0)
+        body.pack_start(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL),False,False,0)
+        def link(key,name,ico,fn):
+            b=Gtk.Button()
+            line=Gtk.Box(spacing=10)
+            pix=surface.folder_icon(ico,20)
+            img=Gtk.Image.new_from_pixbuf(pix) if pix else Gtk.Image.new_from_icon_name(ico,Gtk.IconSize.BUTTON)
+            img.set_size_request(22,22)
+            line.pack_start(img,False,False,0)
+            line.pack_start(Gtk.Label(label=name,xalign=0,ellipsize=3),True,True,0)
+            b.add(line);b.get_accessible().set_name(name)
+            b.connect('clicked',lambda *_:self.safe(fn))
+            side.pack_start(b,False,False,0)
+            self.rows_by_key[key]=b
+        def divide():
+            side.pack_start(Gtk.Separator(),False,False,7)
+        for key,name,ico in [('overview','Schnellzugriff','folder-symbolic'),('favorites','Favoriten','starred-symbolic'),('recent','Zuletzt geöffnet','document-open-recent-symbolic')]:
+            link(key,name,ico,lambda key=key:self.show_section(key))
+        divide()
+        home=str(Path.home())
+        link(home,'Persönlicher Ordner','user-home',lambda:self.open_folder(home))
+        for name,path,ico in folder_places():link(path,name,ico,lambda path=path:self.open_folder(path))
+        divide()
+        link('devices','Geräte','drive-removable-media-symbolic',lambda:self.show_section('devices'))
+        link('network','Netzwerk','network-workgroup-symbolic',lambda:self.show_section('network'))
+        link('trash','Papierkorb','user-trash',lambda:self.native('trash:///'))
+        link('choose','Ordner wählen …','folder-open-symbolic',self.choose)
         area=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=8);body.pack_start(area,True,True,0)
         self.heading=Gtk.Label(xalign=0);area.pack_start(self.heading,False,False,0)
         self.tools=Gtk.Box(spacing=8);area.pack_start(self.tools,False,False,0)
         self.content=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=10)
+        self.content.set_name('files-content')
         sc=Gtk.ScrolledWindow();sc.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC);sc.add(self.content);area.pack_start(sc,True,True,0)
         self.status=Gtk.Label(xalign=0,wrap=True);area.pack_start(self.status,False,False,0)
         self.show_section('overview');self.show_all()
@@ -1536,25 +1589,44 @@ class FolderWindow(Gtk.Window):
         self.handlers=[]
     def device_changed(self,*_):
         if self.screen_name in ('overview','devices','network'):self.show_section(self.screen_name)
+    def filter_rows(self,*_):
+        for grid in self.groups:grid.invalidate_filter()
     def clear(self,title):
+        self.groups.clear();self.bars.clear()
+        self.search.set_text('')
+        for key,btn in self.rows_by_key.items():
+            context=btn.get_style_context()
+            if key==(self.path or self.screen_name):context.add_class('current')
+            else:context.remove_class('current')
         for box in (self.content,self.tools):
             for child in box.get_children():box.remove(child)
         self.heading.set_markup('<span size="large" weight="bold">'+GLib.markup_escape_text(title)+'</span>')
         self.status.set_text('')
     def group(self,title,rows,empty='Keine Einträge vorhanden.'):
-        label=Gtk.Label(xalign=0);label.set_markup('<b>'+GLib.markup_escape_text(title)+'</b>');self.content.pack_start(label,False,False,2)
+        head=Gtk.Box(spacing=10)
+        label=Gtk.Label(label=title+(' ('+str(len(rows))+')' if rows else ''),xalign=0)
+        label.get_style_context().add_class('group-title')
+        head.add(label)
+        head.pack_start(Gtk.Separator(valign=Gtk.Align.CENTER),True,True,0)
+        self.content.pack_start(head,False,False,2)
         if not rows:
             self.content.pack_start(Gtk.Label(label=empty,xalign=0),False,False,2);return
         grid=Gtk.FlowBox();grid.set_selection_mode(Gtk.SelectionMode.NONE);grid.set_max_children_per_line(3);grid.set_min_children_per_line(1);grid.set_column_spacing(9);grid.set_row_spacing(8);grid.set_homogeneous(True)
+        self.groups.append(grid)
+        grid.set_filter_func(lambda row:self.search.get_text().strip().casefold() in row.get_child().terms)
         for name,info,ico,action in rows:
-            b=Gtk.Button();b.set_size_request(160,70)
-            content=Gtk.Box(spacing=10,border_width=6)
-            pix=surface.folder_icon(ico,52)
+            b=Gtk.Button();b.set_size_request(146,52);b.terms=name.casefold()
+            content=Gtk.Box(spacing=9,border_width=2)
+            pix=surface.folder_icon(ico,43)
             img=Gtk.Image.new_from_pixbuf(pix) if pix else Gtk.Image.new_from_icon_name(ico,Gtk.IconSize.DIALOG)
             content.pack_start(img,False,False,0)
             col=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=3)
             text=Gtk.Label(label=name,xalign=0,ellipsize=Pango.EllipsizeMode.END,max_width_chars=24);col.add(text)
-            if info:col.add(Gtk.Label(label=info,xalign=0,ellipsize=Pango.EllipsizeMode.END,max_width_chars=24))
+            if action in self.bars:
+                bar=Gtk.ProgressBar(fraction=self.bars[action]);col.add(bar)
+            if info and info not in ('Ordner','Datei','Verfügbar') and not (self.screen_name=='overview' and info.startswith('/')):
+                detail=Gtk.Label(label=info,xalign=0,ellipsize=Pango.EllipsizeMode.END,max_width_chars=21)
+                detail.get_style_context().add_class('detail');col.add(detail)
             content.pack_start(col,True,True,0);b.add(content);b.set_tooltip_text(name+'\n'+info);b.connect('clicked',lambda _,action=action:self.safe(action));grid.add(b)
         self.content.pack_start(grid,False,False,0)
     def paths(self,paths,ico):
@@ -1580,6 +1652,7 @@ class FolderWindow(Gtk.Window):
             if native and mount:
                 try:
                     usage=__import__('shutil').disk_usage(mount.get_root().get_path())
+                    self.bars[action]=usage.used/max(1,usage.total)
                     info=f'{usage.free/2**30:.1f} von {usage.total/2**30:.1f} GB frei'
                 except (TypeError,OSError):pass
             result.append((name,info,'network-server' if network else 'drive-removable-media',action))
@@ -1589,8 +1662,6 @@ class FolderWindow(Gtk.Window):
         self.clear({'overview':'Schnellzugriff','favorites':'Favoriten','recent':'Zuletzt geöffnet','devices':'Geräte und Laufwerke','network':'Netzwerk'}[key])
         if key=='overview':
             self.group('Ordner',[(name,path,ico,lambda path=path:self.open_folder(path)) for name,path,ico in folder_places()])
-            self.group('Favoriten',self.paths(self.history.data['favorites'],'starred'),'Öffne einen Ordner und klicke auf „Favorit hinzufügen“.')
-            self.group('Zuletzt geöffnet',self.paths(self.known_recent()[:6],'folder'))
         elif key=='favorites':self.group('Meine Favoriten',self.paths(self.history.data['favorites'],'starred'))
         elif key=='recent':self.group('Zuletzt geöffnete Ordner',self.paths(self.known_recent(),'folder'))
         if key in ('overview','devices'):
@@ -1598,7 +1669,7 @@ class FolderWindow(Gtk.Window):
         if key in ('overview','network'):
             rows=self.device_rows(True)
             rows.extend([('Netzwerk durchsuchen','Verfügbare Freigaben','network-workgroup',lambda:self.native('network:///')),('FRITZ!NAS','Netzwerkfreigabe öffnen','network-server',lambda:self.native('smb://fritz.nas/'))])
-            self.group('Netzwerk',rows)
+            self.group('Netzwerkadressen',rows)
         self.content.show_all();self.tools.show_all()
     def mount(self,volume):
         self.status.set_text('Laufwerk wird verbunden …')
@@ -1630,7 +1701,6 @@ class FolderWindow(Gtk.Window):
         self.clear(p.name or 'Ordner')
         self.button(self.tools,'‹ Übergeordnet',lambda:self.open_folder(p.parent) if p.parent!=p else self.show_section('overview'))
         self.button(self.tools,'Favorit entfernen' if self.path in self.history.data['favorites'] else 'Favorit hinzufügen',lambda:self.toggle_favorite())
-        self.button(self.tools,'In Dateimanager öffnen',lambda:self.native(self.path))
         dirs=[];files=[]
         for ent in sorted(entries,key=lambda e:e.name.casefold())[:1200]:
             try:isdir=ent.is_dir()
@@ -1689,7 +1759,7 @@ class Center(Gtk.Window):
             self.reload()
             self.page("System")
             self.action("Ton prüfen und Ausgabegerät wählen",self.audio_settings)
-            self.action("Ordner System öffnen",lambda:self.launch("/usr/bin/evms-center","--files"))
+            self.action("Dateien öffnen",lambda:self.launch("/usr/bin/evms-center","--files"))
             self.action("Energieversorgung · 1 Stunde",self.power_settings)
             for title,cmd in [("Dock sichern oder wiederherstellen","xfce4-panel-profiles"),("Farben und Symbole","xfce4-appearance-settings"),("Netzwerkverbindungen","nm-connection-editor"),("Alle Einstellungen","xfce4-settings-manager"),("Abmelden oder ausschalten","xfce4-session-logout")]:
                 self.action(title,lambda cmd=cmd:self.launch(*cmd.split()))

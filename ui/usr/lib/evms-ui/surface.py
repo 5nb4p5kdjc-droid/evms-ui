@@ -191,8 +191,9 @@ class CalendarSheet:
         self.serial=0
         self.alive=True
         box=tool_box(w)
+        box.set_border_width(6);box.set_spacing(7)
         box.set_halign(Gtk.Align.CENTER);box.set_valign(Gtk.Align.CENTER)
-        local_style(box,'box {background:rgba(34,40,52,0.94);border:1px solid rgba(255,255,255,.32);border-radius:24px;padding:20px;box-shadow:0 12px 30px rgba(0,0,0,.32);}')
+        local_style(box,'box {background:rgba(34,40,52,0.94);border:1px solid rgba(255,255,255,.32);border-radius:21px;padding:16px;box-shadow:0 12px 30px rgba(0,0,0,.32);}')
         def line():
             row=Gtk.Box(spacing=8)
             box.pack_start(row,False,False,0)
@@ -203,11 +204,11 @@ class CalendarSheet:
             parent.pack_start(l,True,True,0)
             return l
         head=line()
-        label(head,'Termine  ·  '+day.strftime('%d.%m.%Y'))
-        head.add(command('Schließen',w.destroy))
+        heading=label(head,'Termine')
+        heading.set_markup('<span size="xx-large" weight="bold">Termine</span>')
         scroll=Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
-        scroll.set_min_content_height(68)
+        scroll.set_min_content_height(44)
         items=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=4)
         scroll.add(items);box.pack_start(scroll,True,True,0)
         def entry(parent,hint,n,value=''):
@@ -215,14 +216,18 @@ class CalendarSheet:
             field.set_tooltip_text(hint)
             parent.pack_start(field,True,True,0)
             return field
-        title=entry(line(),'Titel des Termins',18)
+        title=entry(line(),'Termin?',18)
         times=line()
         date=entry(times,'TT.MM.JJJJ',10,day.strftime('%d.%m.%Y'))
         start=entry(times,'Beginn',5,'09:00')
         end=entry(times,'Ende',5)
         location=line()
         place=entry(location,'Standort oder Adresse',16)
-        status=label(line(),'Online-Suche sendet nur den Ort an Photon · © OpenStreetMap-Mitwirkende')
+        status=label(line(),'')
+        status.set_no_show_all(True)
+        status.connect('notify::label',lambda widget,*_:widget.set_visible(bool(widget.get_text())))
+        status.set_max_width_chars(43)
+        status.set_line_wrap(True);status.set_ellipsize(0)
         suggestions=Gtk.Popover.new(place)
         suggestions.set_modal(False)
         choices=Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -233,7 +238,7 @@ class CalendarSheet:
             place.set_text(s)
             place.handler_unblock(change_id)
             suggestions.popdown()
-        online=Gtk.CheckButton(label='Ortsvorschläge online')
+        online=Gtk.CheckButton(label='Ortsvorschläge online · Photon / OpenStreetMap')
         local_style(online.get_child(),'label {color:white;}')
         line().add(online)
         online.set_tooltip_text('Suchtext an Photon senden · © OpenStreetMap-Mitwirkende')
@@ -295,7 +300,9 @@ class CalendarSheet:
         actions=line()
         actions.add(command('Neu',edit))
         delete=command('Löschen',lambda:save(True));actions.add(delete)
-        actions.pack_end(command('Speichern',save),False,False,0)
+        actions.pack_start(Gtk.Box(),True,True,0)
+        actions.add(command('Schließen',w.destroy))
+        actions.add(command('Speichern',save))
         try:
             for r in event_rows():
                 if r[0][:10]!=day.isoformat():continue
@@ -308,6 +315,8 @@ class CalendarSheet:
         w.connect('destroy',close)
         w.connect('key-press-event',lambda _,e:(w.destroy(),True)[1] if e.keyval==Gdk.KEY_Escape else False)
         QuickPages.focus(self,w)
+        if not items.get_children():scroll.set_no_show_all(True)
+        box.set_size_request(min(488,max(260,w.get_default_size()[0]-70)),-1)
         w.show_all();w.present();edit()
 
 
@@ -977,7 +986,7 @@ def replace_factory_link(target,old,new):
 
 # Xfwm reads the theme from the user's data directory. The choice of theme
 # and all settings below are confined to the private EVMS Xfconf session.
-FRAME_NAME='EVMS-Glas-1'
+FRAME_NAME='EVMS-Graphit-1'
 FRAME_CSS="""/* EVMS WINDOW KEYS 1 */
 window headerbar.titlebar {
   background-image: none; background-color: #303033; color: #f5f5f6;
@@ -1180,22 +1189,6 @@ def frame_xpm(part,state):
                 if (8.5-x)**2+(8.5-y)**2>81:
                     rows[y if part.startswith('top') else height-1-y][x if part.endswith('left') else width-1-x]=' '
     palette=[f'{width} {height} 4 1','  c None','. c '+bg,'+ c '+ink,'* c #b9b9bd']
-    # Keep EVMS button glyphs and hit areas, add a continuous specular rim.
-    if height==42 and state in ('active','inactive'):
-        if part in ('hide','maximize','maximize-toggled','close'):
-            palette[2]='. c '+('#374355' if not inactive else '#39414d')
-            palette[4]='* c #8391a5'
-            rows[0]=['*']*width
-        else:
-            top,bottom=((75,88,106),(48,58,73)) if not inactive else ((68,76,88),(49,58,68))
-            codes='0123456789abcdef'
-            palette[0]=f'{width} {height} {len(codes)+4} 1'
-            for i,ch in enumerate(codes):
-                rgb=[round(x+(z-x)*i/15) for x,z in zip(top,bottom)]
-                palette.append(ch+' c #%02x%02x%02x'%tuple(rgb))
-            palette[4]='* c #8391a5'
-            for i,row in enumerate(rows):
-                rows[i]=[('*' if i==0 else codes[i*15//41]) if v=='.' else v for v in row]
     return '/* XPM */\nstatic char * pixmap[] = {\n'+',\n'.join('"'+line+'"' for line in palette+[''.join(row) for row in rows])+'};\n'
 
 def frame_assets():
@@ -1519,10 +1512,11 @@ def file_launcher():
     folder=Path(GLib.get_user_data_dir())/'applications'
     folder.mkdir(parents=True,exist_ok=True)
     file=folder/'evms-files.desktop'
+    original='[Desktop Entry]\nType=Application\nName=Ordner System\nExec=/usr/bin/evms-center --files\nIcon=system-file-manager\nTerminal=false\nCategories=Utility;FileManager;\nStartupWMClass=evms-files\n'
+    current=original.replace('Name=Ordner System','Name=Dateien')
     try:
-        with file.open('x') as out:
-            out.write('[Desktop Entry]\nType=Application\nName=Ordner System\nExec=/usr/bin/evms-center --files\nIcon=system-file-manager\nTerminal=false\nCategories=Utility;FileManager;\nStartupWMClass=evms-files\n')
-    except FileExistsError:pass
+        with file.open('x') as out:out.write(current)
+    except FileExistsError:replace_factory_link(file,original.encode(),current.encode())
     return file
 
 def files_factory(original):
@@ -1530,7 +1524,7 @@ def files_factory(original):
     f=GLib.KeyFile.new()
     data=original.decode('utf-8')
     f.load_from_data(data,len(original),GLib.KeyFileFlags.NONE)
-    f.set_string('Desktop Entry','Name','Ordner System')
+    f.set_string('Desktop Entry','Name','Dateien')
     f.set_string('Desktop Entry','Exec','/usr/bin/evms-center --files')
     f.set_string('Desktop Entry','StartupWMClass','evms-files')
     return f.to_data()[0].encode()
@@ -1541,7 +1535,7 @@ def migrate_panel_office():
     if default.is_file():
         orig=default.read_bytes()
         new=files_factory(orig)
-        for previous in (orig,orig.replace(b'Name=Dateien',b'Name=Ordner System')):
+        for previous in (orig,orig.replace(b'Name=Dateien',b'Name=Ordner System'),new.replace(b'Name=Dateien',b'Name=Ordner System')):
             if replace_factory_link(P/folder,previous,new):break
     # Only replace unmodified EVMS factory links in this user's Xfce profile.
     for key,kind in OFFICE_PINS.items():
@@ -1825,7 +1819,6 @@ def pinned():
         f=GLib.KeyFile.new()
         f.load_from_file(str(file),GLib.KeyFileFlags.NONE)
         name=f.get_locale_string('Desktop Entry','Name',None)
-        if k=='3' and name=='Dateien':name='Ordner System'
         try:
             if k=='3' and file==BASE/'defaults'/rel:
                 # The stock fallback is still the old file manager link.
@@ -2835,6 +2828,32 @@ class WindowKeys:
         elif key=='close':task.close(e.time)
         return True
 
+def classic_keys(win):
+    strip=Gtk.Box(spacing=0)
+    for part in ('hide','maximize','close'):
+        b=Gtk.Button()
+        b.set_name('evms-key-'+part)
+        local_style(b,'button, button:hover, button:focus, button:active {background:transparent; padding:0; margin:0; border:none; box-shadow:none; border-radius:0;}')
+        img=Gtk.Image()
+        b.add(img)
+        def paint(button,*_,part=part,img=img):
+            key='maximize-toggled' if part=='maximize' and win.is_maximized() else part
+            flags=button.get_state_flags()
+            state='pressed' if flags & Gtk.StateFlags.ACTIVE else 'prelight' if flags & Gtk.StateFlags.PRELIGHT else 'active'
+            img.set_from_pixbuf(key_image(key,state))
+            tip={'hide':'Minimieren','maximize':'Maximieren','maximize-toggled':'Wiederherstellen','close':'Schließen'}[key]
+            if button.get_tooltip_text()!=tip:button.set_tooltip_text(tip)
+        paint(b)
+        b.connect('state-flags-changed',paint)
+        if part=='maximize':win.connect('notify::is-maximized',lambda *_,b=b,paint=paint:paint(b))
+        def activate(_,part=part):
+            if part=='hide':win.iconify()
+            elif part=='close':win.close()
+            elif win.is_maximized():win.unmaximize()
+            else:win.maximize()
+        b.connect('clicked',activate);strip.add(b)
+    return strip
+
 def move_programmes(win,event):
     if event.button!=1 or event.type!=Gdk.EventType.BUTTON_PRESS:return False
     win.begin_move_drag(1,int(event.x_root),int(event.y_root),event.time)
@@ -2955,12 +2974,16 @@ def launcher(dock):
             search.set_text('')
             lens.grab_focus()
     lens.connect('clicked',lambda *_:toggle_search(not reveal.get_reveal_child()))
-    top.pack_end(tool_button('×',w.destroy),False,False,0)
+    top.pack_end(classic_keys(w) if preferences else tool_button('×',w.destroy),False,False,0)
     top.pack_end(lens,False,False,0)
     top.pack_end(reveal,False,False,0)
     box.pack_start(top,False,False,0)
     grid=Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE,homogeneous=True)
     cols=max(2,min(7,(width-72)//130))
+    if preferences:
+        cols=max(1,min(5,(width-64)//174))
+        grid.set_column_spacing(14);grid.set_row_spacing(14)
+        grid.set_name('evms-settings-tiles')
     grid.set_max_children_per_line(cols)
     grid.set_min_children_per_line(cols)
     grid.set_valign(Gtk.Align.START)
@@ -3001,12 +3024,13 @@ def launcher(dock):
         if preferences:
             key=app.get_string('Icon') if app else 'org.xfce.settings.editor'
             pix=glossy_icon(key or 'preferences-system')
-            img=Gtk.Image.new_from_pixbuf(pix.scale_simple(54,54,GdkPixbuf.InterpType.BILINEAR))
+            img=Gtk.Image.new_from_pixbuf(pix)
+            btn.set_size_request(142,140)
         else:
             img=Gtk.Image.new_from_gicon(app.get_icon() or Gio.ThemedIcon.new('application-x-executable'),Gtk.IconSize.DIALOG)
             img.set_pixel_size(54)
         tile.add(img)
-        caption=Gtk.Label(label=name,max_width_chars=12)
+        caption=Gtk.Label(label=name,max_width_chars=16 if preferences else 12)
         caption.set_line_wrap(True);caption.set_lines(2);caption.set_ellipsize(3);caption.set_justify(Gtk.Justification.CENTER)
         tile.add(caption)
         btn.add(tile)
