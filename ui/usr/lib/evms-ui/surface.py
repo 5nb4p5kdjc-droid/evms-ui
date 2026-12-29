@@ -1218,13 +1218,35 @@ def desktop_icons():
         sp.run(['/usr/bin/xfconf-query','-c','xfce4-desktop','-p',prop,'-n','-t','bool','-s','false'],
                check=True,timeout=4,capture_output=True)
 
+def file_launcher():
+    # Keep an original menu entry; never replace an edited or third-party file.
+    folder=Path(GLib.get_user_data_dir())/'applications'
+    folder.mkdir(parents=True,exist_ok=True)
+    file=folder/'evms-files.desktop'
+    try:
+        with file.open('x') as out:
+            out.write('[Desktop Entry]\nType=Application\nName=Ordner System\nExec=/usr/bin/evms-center --files\nIcon=system-file-manager\nTerminal=false\nCategories=Utility;FileManager;\nStartupWMClass=evms-files\n')
+    except FileExistsError:pass
+    return file
+
+def files_factory(original):
+    # Parse the factory entry only; retain its existing icon and metadata.
+    f=GLib.KeyFile.new()
+    data=original.decode('utf-8')
+    f.load_from_data(data,len(original),GLib.KeyFileFlags.NONE)
+    f.set_string('Desktop Entry','Name','Ordner System')
+    f.set_string('Desktop Entry','Exec','/usr/bin/evms-center --files')
+    f.set_string('Desktop Entry','StartupWMClass','evms-files')
+    return f.to_data()[0].encode()
+
 def migrate_panel_office():
     folder='xfce4/panel/launcher-3/3.desktop'
     default=BASE/'defaults'/folder
     if default.is_file():
         orig=default.read_bytes()
-        if b'Name=Dateien' in orig:
-            replace_factory_link(P/folder,orig,orig.replace(b'Name=Dateien',b'Name=Ordner System'))
+        new=files_factory(orig)
+        for previous in (orig,orig.replace(b'Name=Dateien',b'Name=Ordner System')):
+            if replace_factory_link(P/folder,previous,new):break
     # Only replace unmodified EVMS factory links in this user's Xfce profile.
     for key,kind in OFFICE_PINS.items():
         rel='xfce4/panel/launcher-'+key+'/'+key+'.desktop'
@@ -1422,8 +1444,12 @@ def pinned():
         f.load_from_file(str(file),GLib.KeyFileFlags.NONE)
         name=f.get_locale_string('Desktop Entry','Name',None)
         if k=='3' and name=='Dateien':name='Ordner System'
-        try:app=Gio.DesktopAppInfo.new_from_filename(str(file))
-        except TypeError:app=None
+        try:
+            if k=='3' and file==BASE/'defaults'/rel:
+                # The stock fallback is still the old file manager link.
+                app=Gio.DesktopAppInfo.new_from_filename(str(file_launcher()))
+            else:app=Gio.DesktopAppInfo.new_from_filename(str(file))
+        except (TypeError,OSError):app=None
         ico=icon(f.get_string('Desktop Entry','Icon'))
         if not ico:ico=icon({'4':'web-browser','9':'org.xfce.mousepad','10':'org.xfce.terminal','11':'accessories-calculator','12':'preferences-system'}.get(k,'application-x-executable'))
         result[k]=(name,ico,app)
@@ -2080,6 +2106,7 @@ def pin_key(pin,title,app):
     exe=app_key(Path(app.get_executable() or '').name) if app else ''
     cmd=app.get_commandline() if app else ''
     if not isinstance(cmd,str):cmd=''
+    if exe=='evms-center' and '--files' in cmd.split():return 'evms-files'
     # Explicit web-app launchers should keep opening their own site.
     if '--app-id=' in cmd or '--app=' in cmd:return ''
     if exe in BROWSERS:return exe

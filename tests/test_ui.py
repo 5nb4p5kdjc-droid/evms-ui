@@ -442,6 +442,41 @@ with tempfile.TemporaryDirectory() as h:
         assert '--office-launch writer' in (surface.P/'xfce4/panel/launcher-5/5.desktop').read_text()
         assert (surface.P/rel).read_text()=='custom'
     print('PASS: Office dock launch, safe desktop drop, pin sorting, removal and Xfce migration')
+    # Original settings-only glass icons; both sizes are real pixbufs.
+    for category in api['SETTINGS_PALETTE']:
+        for size in (26,30):
+            pix=api['settings_icon'](category,size)
+            assert pix.get_width()==size and pix.get_height()==size and pix.get_has_alpha()
+    assert api['settings_action_icon']('Ton prüfen','System')=='Ton'
+    # Folder overview preserves real files and separately stores favorites/recent.
+    folder=Path(h)/'folder-demo';folder.mkdir();child=folder/'Fotos';child.mkdir()
+    media=folder/'Probe.txt';media.write_text('unverändert')
+    history=api['FolderHistory'](Path(h)/'places.json')
+    assert history.favorite(str(child))
+    history.recent(str(folder));history.recent(str(child))
+    assert history.data['recent']==[str(child),str(folder)]
+    assert api['FolderHistory'](history.path).data==history.data
+    assert not history.favorite(str(child))
+    monitor=Mock();monitor.get_mounts.return_value=[];monitor.get_volumes.return_value=[]
+    filewin=api['FolderWindow'](history,monitor)
+    filewin.open_folder(str(folder))
+    assert filewin.path==str(folder) and media.read_text()=='unverändert'
+    filewin.toggle_favorite();assert str(folder) in history.data['favorites']
+    filewin.show_section('devices');assert filewin.path is None
+    filewin.destroy();assert monitor.disconnect.call_count==5
+    stock=b'[Desktop Entry]\nType=Application\nName=Dateien\nExec=thunar\nIcon=system-file-manager\n'
+    migrated=surface.files_factory(stock)
+    assert b'Name=Ordner System' in migrated and b'Exec=/usr/bin/evms-center --files' in migrated and b'Icon=system-file-manager' in migrated
+    with patch.object(surface,'BASE',Path(h)/'folder-stock'),patch.object(surface.GLib,'get_user_data_dir',return_value=str(Path(h)/'folder-menu')):
+        rel='xfce4/panel/launcher-3/3.desktop'
+        default=surface.BASE/'defaults'/rel;default.parent.mkdir(parents=True);default.write_bytes(stock)
+        dest=surface.P/rel;dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(stock.replace(b'Name=Dateien',b'Name=Ordner System'))
+        surface.migrate_panel_office();assert dest.read_bytes()==migrated
+        dest.write_text('custom');surface.migrate_panel_office();assert dest.read_text()=='custom'
+        entry=surface.file_launcher();assert '--files' in entry.read_text()
+        entry.write_text('custom');surface.file_launcher();assert entry.read_text()=='custom'
+    print('PASS: settings glass icons, folder overview, favorites/recent, safe native launcher migration')
+
     win=Gtk.Window()
     win.drag_dest_set(Gtk.DestDefaults.MOTION|Gtk.DestDefaults.HIGHLIGHT,[],surface.Gdk.DragAction.COPY)
     win.drag_dest_add_uri_targets()
