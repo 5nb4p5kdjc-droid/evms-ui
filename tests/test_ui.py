@@ -79,8 +79,13 @@ with tempfile.TemporaryDirectory() as h:
         assert spawn.call_args.args[0]==['/usr/bin/xfce4-screensaver']
     print('PASS: safe screen-only profile, power key guard, optional suspend, lock-first, fallback, no unattended root')
     center=api['Center']();assert center.tabs.get_n_pages()==9;center.tabs.set_current_page(6)
+    def tab_label(index):
+        tab=center.tabs.get_tab_label(center.tabs.get_nth_page(index))
+        image,label=tab.get_children()
+        assert isinstance(image,Gtk.Image) and image.get_pixbuf().get_width()==26
+        return label.get_text()
     # Exercise the actual printer window under Xvfb without contacting hardware.
-    assert center.tabs.get_tab_label_text(center.tabs.get_nth_page(8))=='Drucker'
+    assert tab_label(8)=='Drucker'
     with patch.object(surface.GLib,'get_user_data_dir',return_value=str(Path(h)/'menu')):
         api['printer_launcher']()
         subprocess.run(['desktop-file-validate',str(Path(h)/'menu/applications/evms-printer.desktop')],check=True)
@@ -128,14 +133,14 @@ with tempfile.TemporaryDirectory() as h:
     for uri in ('http://example.org','ipp://localhost','ipp://127.0.0.1','socket://user@192.168.1.1','file:///etc/hosts'):
         assert not api['printer_url'](uri)
     print('PASS: printer center, copies, scan preview, PDF, JPEG, PNG, status gating and setup cancellation')
-    assert center.tabs.get_tab_label_text(center.tabs.get_nth_page(center.office_index))=='Office'
+    assert tab_label(center.office_index)=='Office'
     with patch.object(surface,'office_command',return_value=None),patch.object(surface.GLib,'get_user_data_dir',return_value=str(Path(h)/'menu')),patch.object(surface.GLib,'get_user_special_dir',return_value=str(Path(h)/'Desktop')):
         center.refresh_office();assert center.note_button.get_sensitive() and not any(b.get_sensitive() for b in center.office_buttons)
         assert surface.office_shortcuts(True)==8 and surface.office_shortcuts(True)==0
         for f in (Path(h)/'Desktop').glob('*.desktop'):subprocess.run(['desktop-file-validate',str(f)],check=True)
     with patch.object(surface,'office_command',return_value='onlyoffice-desktopeditors'):
         center.refresh_office();assert all(b.get_sensitive() for b in center.office_buttons)
-    assert center.tabs.get_tab_label_text(center.tabs.get_nth_page(center.software_index))=='Programme'
+    assert tab_label(center.software_index)=='Programme'
     with patch.object(surface,'software_schedule') as schedule:
         center.toggle_software();assert surface.SOFTWARE_PAUSE.exists()
         center.toggle_software();assert not surface.SOFTWARE_PAUSE.exists();schedule.assert_called_once_with(True)
